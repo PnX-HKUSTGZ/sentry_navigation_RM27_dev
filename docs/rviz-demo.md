@@ -1,14 +1,14 @@
 # RMUC2027 点选目标导航
 
-先完成[首次构建](setup.md)，再在仓库根目录用 Ubuntu 桌面或 WSLg 终端执行。
+[返回首页](../README.md) · [环境配置](setup.md) · [环线与录屏](continuous.md)
+
+完成首次构建后，在仓库根目录用 Ubuntu 桌面或 WSLg 终端执行。
 
 ```bash
 ./tools/nav demo
 ```
 
 一条命令同时启动 Gazebo、传感器适配器、新导航、目标转换节点和 RViz。启动脚本会加载 ROS 2 Jazzy 和本仓库的工作空间，不需要在另一个终端先开模拟器。**在 RViz 发目标，在 Gazebo 看车辆运动。**
-
-需要自动跑六洞环线并录下两个窗口时，见[连续行驶与双窗口录屏](continuous.md)。
 
 ## 怎么走到指定点
 
@@ -41,7 +41,7 @@
 ./tools/nav demo --headless       # 不显示窗口，保留传感器和目标接口
 ```
 
-默认使用现有训练图。地图自动选择顺序为 `updated`、`adapted`、`drawing`、`coarse`，不会自动使用理想地图。在别的机器首次使用时，先按照[环境说明](../evaluation/navigation/README.md#环境)完成仿真和导航构建。需要安装 RViz 2 和默认插件。这里使用当前工作区安装的导航程序，改过 C++ 后执行 `./tools/nav compile`。
+默认使用现有训练图。地图自动选择顺序为 `updated`、`adapted`、`drawing`、`coarse`，不会自动使用理想地图。在别的机器首次使用时，先按照[环境说明](setup.md)完成仿真和导航构建。需要安装 RViz 2 和默认插件。这里使用当前工作区安装的导航程序，改过 C++ 后执行 `./tools/nav compile`。
 
 ## GPU 渲染与 CPU 导航
 

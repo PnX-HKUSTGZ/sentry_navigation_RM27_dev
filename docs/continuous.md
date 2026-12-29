@@ -1,29 +1,37 @@
 # RMUC 2027 六洞连续行驶与双窗口录屏
 
-在本机 WSLg 或 X11 图形终端执行以下命令。使用已构建的冻结仿真 v2、导航和训练图。
+[返回首页](../README.md) · [环境配置](setup.md) · [点选导航](rviz-demo.md)
+
+在仓库根目录的 WSLg 或 X11 终端执行。以下命令使用冻结仿真 v2 和训练地图，分别复现首页的单车与五车演示。
+
+## 单车五圈
+
+[单车五圈 · 5 倍速](demo/RMUC2027-5-laps-5x.mp4)
 
 ```bash
-./tools/nav demo --map updated --circuit --record
+./tools/nav demo --map updated --circuit --laps 5 --record
 ```
 
 左侧录制 Gazebo 从南向北的固定斜视全场画面，右侧录制 RViz 地图、车位、目标、当前规划段与本圈洞口覆盖数。相机只改变 GUI 视角。导航在 CPU 上运行，传感器定位，允许底盘自转。此命令未额外投放动态测试车。
 
-录制期间请保持两个窗口打开，避免最小化、遮盖、缩放或拖动镜头。在 RViz 发送有效的手动目标会接管自动任务。按 Ctrl+C 会结束整套仿真并封存末段。去掉 `--record` 可单独运行环线。
+录制期间请保持两个窗口打开，避免最小化、遮盖、缩放或拖动镜头。在 RViz 发送有效的手动目标会接管自动任务。按 Ctrl+C 会结束整套仿真并封存末段。去掉 `--record` 可单独运行环线，单车模式下去掉 `--laps 5` 可持续循环。
 
-## 五车会车测试
+<a id="五车会车测试"></a>
 
-[三圈实测、原速和加速录像](demo/fleet.md)
+## 五车三圈
+
+[五车三圈 · 5 倍速](demo/RMUC2027-fleet-3-laps-5x.mp4) · [测试结果与会车轨迹](demo/fleet.md)
 
 ```bash
-./tools/nav demo --map updated --circuit --fleet --laps 5 --record
+./tools/nav demo --map updated --circuit --fleet --laps 3 --cpu --record
 ```
 
-五台车共用一个冻结场地，各自加载同一份哨兵模型，独立处理雷达、IMU、云台反馈，分别规划和控制。S1 从默认出生区跑六洞环线，蓝色箭头显示估计车位。S2 至 S5 在东西两区分别沿两条交叉路线循环巡航，红色箭头显示估计车位，出现主动避让状态时标成橙色。巡航目标见 [fleet.py](../evaluation/navigation/fleet.py)。第五圈完成后程序终止，不再派发下一圈目标。
+五台车共用一个冻结场地，各自加载同一份哨兵模型，独立处理雷达、IMU、云台反馈，分别规划和控制。S1 从默认出生区跑六洞环线，蓝色箭头显示估计车位。S2 至 S5 在东西两区分别沿两条交叉路线循环巡航，红色箭头显示估计车位，出现主动避让状态时标成橙色。巡航目标见 [fleet.py](../evaluation/navigation/fleet.py)。主车完成第三圈后程序退出。若需延长测试，把 `--laps 3` 改为所需圈数。
 
 - 主车 S1 只依靠自身传感器，不订阅巡航车的定位信息。它发布自己的传感器定位结果供巡航车避让。
 - 巡航车最高速度 1.65 m/s。除了自己看到的障碍物，也把 4 米内、时间差小于 0.2 秒的其他车可信定位估计加入规划，防止转向时的短暂遮挡。估计位置不会计入本车雷达识别统计。
-- 后续启动默认允许巡航车用 CUDA 做全局搜索。加 `--cpu` 可复现五台导航都用 CPU 的录制配置。主车导航始终使用 CPU。Gazebo 物理工作在 CPU 上，WSLg 使用 D3D12 渲染，录屏优先用 NVENC，无法初始化时回退到 libx264。若要单独强制软件编码，可设置 `RM27_RECORD_CPU=1`。
-- `--headless` 替代 `--record` 可以无界面复测。真值仅供 [独立记录器](../evaluation/navigation/fleet_log.py) 保存到 `.work/demo/fleet.jsonl`，下次运行前应保存本轮结果。独立 [评分脚本](../evaluation/navigation/fleet_score.py) 在跑完后离线读取它。计圈时段取 `laps.jsonl` 首行的 start 和末行的 end。
+- 示例中的 `--cpu` 让五台车均使用 CPU 导航，与录制时一致。去掉该参数可允许巡航车用 CUDA 进行全局搜索。主车导航始终使用 CPU。Gazebo 物理工作在 CPU 上，WSLg 使用 D3D12 渲染，录屏优先用 NVENC，无法初始化时回退到 libx264。若要单独强制软件编码，可设置 `RM27_RECORD_CPU=1`。
+- `--headless` 替代 `--record` 可以无界面复测。真值仅供 [独立记录器](../evaluation/navigation/fleet_log.py) 保存到 `.work/demo/fleet.jsonl`，下次运行前应保存本轮结果。独立 [评分脚本](../evaluation/navigation/fleet_score.py) 在跑完后离线读取它。只有启用 `--record` 才生成 `laps.jsonl`。无界面运行时可从终端的 `LAP_COMPLETE` 记录读取每圈的 `start` 和 `end`。
 
 在仓库根目录对已结束且日志尚未覆盖的五车演示评分。
 
@@ -36,10 +44,6 @@ python3 evaluation/navigation/fleet_score.py .work/demo/fleet.jsonl > fleet-scor
 ```
 
 默认评分覆盖完整观测时段。仅统计圈内数据时，追加 `--start` 和 `--end` 两个仿真时间参数。评分中 0 代表主车，其余 1 至 4 对应 S2 至 S5。按车对分别统计，中心距低于 2 米计为一次，拉开到 2.5 米以上才重新计数。同一时刻多车相遇可以产生多对事件。响应统计需要记录到制动、预测碰撞、让行或退让状态，且本车雷达轨迹与对车位置及时空匹配。常规绕行不一定触发这些状态。按 50 Hz 对齐后用二维安全轮廓检查重叠，该指标不能替代物理接触传感器。
-
-## 单车五圈实录
-
-[下载 Gazebo 与 RViz 双窗口录像，5 倍速](demo/RMUC2027-5-laps-5x.mp4)。复现时加 `--laps 5` 在第五圈完成处结束。
 
 ## 如何连续运行
 

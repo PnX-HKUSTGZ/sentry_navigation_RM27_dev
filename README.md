@@ -1,93 +1,154 @@
-<h1 align="center">RMUC 2027 · 哨兵自主导航</h1>
+## 1. Overview
 
-<p align="center">
-  <strong>Sensor-Based Sentry Navigation on Multi-Level Terrain</strong><br>
-  PnX · 香港科技大学（广州）<br>
-  <sub>ROS 2 Jazzy &nbsp; / &nbsp; Gazebo Harmonic &nbsp; / &nbsp; C++20 &nbsp; / &nbsp; Simulation</sub>
-</p>
+PnX 哨兵导航 RM27 赛季开发仓（ROS 2 Jazzy / Livox MID360 / Gazebo Harmonic）
 
-<p align="center">
-  <a href="#demos">演示视频</a> &nbsp; · &nbsp;
-  <a href="#start">快速开始</a> &nbsp; · &nbsp;
-  <a href="docs/navigation.md">算法设计</a> &nbsp; · &nbsp;
-  <a href="docs/demo/fleet.md">实验报告</a> &nbsp; · &nbsp;
-  <a href="docs/setup.md">环境配置</a>
-</p>
-
-在只有一台侧置激光雷达的情况下，哨兵如何连续穿过六个低矮洞口，还能在会车时给其他机器人让路？本项目将全局定位、地形感知、时间代价规划和底盘控制集成在一个 ROS 2 节点中。主车使用雷达、IMU 和机构反馈自主导航，保留 `NavigateToPose` 接口。当前验证范围为 **RMUC 2027 冻结仿真**。
-
-![五车实验第三圈的六洞环线与西侧会车距离曲线](docs/demo/circuit.png)
-
-**图 1 · 五车实验的第三圈。** 左图为实测轨迹，蓝线是主车，绿线是四台巡航车，圆点标出六个洞口。右图记录主车与 S2 在西侧交会时的中心距，最近为 **1.13 m**。虚线是会车统计阈值。图中轨迹来自独立评分记录，仿真真值不参与导航。
+本仓库沿用 [RM27 旧导航工程](https://github.com/PnX-HKUSTGZ/sentry_navgation_RM27) 的仿真场地、机器人模型和传感器接口。定位、感知、规划与控制由 [sentry_navigation](src/sentry_navigation) 实现，通过 `/navigate_to_pose` 接收目标点。当前支持 RMUC 2027 仿真，实车接口尚未接入。
 
 <a id="demos"></a>
 
-## 演示视频
+### 演示视频
 
 | 单车 · 六洞环线连续五圈 | 五车 · 动态避障连续三圈 |
 | :---: | :---: |
 | [![播放单车五圈演示](docs/demo/RMUC2027-5-laps-5x.jpg)](https://github.com/PnX-HKUSTGZ/sentry_navigation_RM27_dev/raw/refs/heads/main/docs/demo/RMUC2027-5-laps-5x.mp4) | [![播放五车三圈演示](docs/demo/RMUC2027-fleet-3-laps-5x.jpg)](https://github.com/PnX-HKUSTGZ/sentry_navigation_RM27_dev/raw/refs/heads/main/docs/demo/RMUC2027-fleet-3-laps-5x.mp4) |
 | [▶ RMUC2027-5-laps-5x](docs/demo/RMUC2027-5-laps-5x.mp4) · 01:56 | [▶ RMUC2027-fleet-3-laps-5x](docs/demo/RMUC2027-fleet-3-laps-5x.mp4) · 04:44 |
 
-点击封面可打开或下载 MP4。每段都是 Gazebo 全场斜视与 RViz 的同步录屏，按录屏时间加速 5 倍。
+点击封面可打开或下载 MP4。左侧为 Gazebo，右侧为 RViz，两段视频均按录屏时间加速 5 倍。
 
-## 方法
+### 系统说明
 
-| 阶段 | 关键决策 | 实现 |
-| --- | --- | --- |
-| 适应性训练 | 从带误差的图纸出发，按观测更新障碍和洞口，训练结束后融合地图。 | [地图融合](tools/adapt.py) |
-| 定位 | 出生区允许原地自转，匹配点云获得初始位姿。行驶中结合 IMU 和激光观测跟踪。 | [全局定位](src/sentry_navigation/src/localizer.cpp) · [状态估计](src/sentry_navigation/src/estimator.cpp) |
-| 路径规划 | 根据地面高度、坡度和净空筛选通路。同高目标优先走平地和洞口，高地目标保留坡道。 | [规划器](src/sentry_navigation/src/planner.cpp) |
-| 连续控制 | 普通途经点提前切换目标。过洞时对正车身，等待折叠确认，穿越后抬升。遇到动态障碍时可绕行、侧让、短退或等待。 | [感知](src/sentry_navigation/src/perception.cpp) · [控制](src/sentry_navigation/src/navigator.cpp) |
+- **坐标变换与定位**
 
-## 五车实验
+    导航节点发布 `map → odom → base_footprint`。目标点使用 `map` 坐标系，`/cmd_vel` 使用底盘坐标系。启动时允许底盘原地自转完成全局定位，行驶中通过激光雷达、IMU 和机构反馈更新位姿。仿真真值仅供独立评分。
 
-主车连续跑三圈，四台巡航车在东西两侧交叉行驶。主车只用自身传感器，巡航车还可接收附近队友的定位估计。三圈主车共行驶 **414.78 m**，通过洞口 **24 次**。
+- **路径规划与控制**
 
-| 圈次 | 仿真耗时 | 洞口覆盖 | 全场会车 | 主车参与 |
-| :--- | ---: | ---: | ---: | ---: |
-| 1 | 133.00 s | 6 / 6 | 23 | 2 |
-| 2 | 125.58 s | 6 / 6 | 26 | 5 |
-| 3 | 120.76 s | 6 / 6 | 22 | 3 |
+    [规划器](src/sentry_navigation/src/planner.cpp)根据地面高度、坡度和净空选择通路。同高目标优先走平地或过洞，前往高地时可走坡道。[控制器](src/sentry_navigation/src/navigator.cpp)在洞口前对正车身，确认机构折叠后通过，出洞后请求抬升。
 
-71 次近距离会车中，27 次记录到至少一方的避让或制动状态与雷达轨迹匹配。按 50 Hz 检查未发现二维安全轮廓重叠。该指标不能替代接触传感器，也不能直接推断实车表现。[查看统计口径、主动退让实例与局限](docs/demo/fleet.md)
+- **Namespace**
+
+    主车使用空命名空间。开启 `--fleet` 后，四台巡航车分别使用 `/west`、`/west_cross`、`/east` 和 `/east_cross`。主车只使用自身传感器避障。巡航车还会接收附近队友的定位估计。
+
+- **LiDAR**
+
+    Gazebo 发布 `/livox/lidar`，点云适配器将其转换为带 `ring` 和 `time` 字段的 `/velodyne_points`。雷达坐标系为 `left_mid360`，IMU 话题为 `/livox/imu`。详见[仿真接口](simulation/README.md)和[导航节点说明](docs/navigation.md)。
+
+- **文件结构**
+
+    ```text
+    .
+    ├── config/                     # 导航参数和 RViz 配置
+    ├── docs/                       # 环境、使用说明和演示视频
+    ├── evaluation/navigation/      # 建图评测、环线、多车和录屏
+    ├── launch/                     # Gazebo 启动文件
+    ├── maps/                       # RMUC 2027 示例训练地图
+    ├── simulation/                 # 仿真版本、构建和接口检查
+    ├── src/sentry_navigation/
+    │   ├── include/sentry/         # 导航核心头文件
+    │   ├── src/                    # ROS 节点、定位、感知、规划和控制
+    │   └── test/                   # C++ 单元测试
+    ├── tests/                      # 仿真和导航回归测试
+    └── tools/                      # 构建、启动和地图处理脚本
+    ```
 
 <a id="start"></a>
 
-## 快速开始
+## 2. Quick Start
 
-使用 Ubuntu 24.04 amd64、ROS 2 Jazzy 和 Gazebo Harmonic。**首次使用请先按[环境配置](docs/setup.md)安装依赖并核对冻结版本**。以下命令在 Bash 中运行。
+### 2.1 Setup Environment
+
+- Ubuntu 24.04 amd64
+- ROS 2 Jazzy
+- Gazebo Harmonic
+- RViz 2，图形仿真使用桌面环境或 WSLg
+
+首次使用请按[环境配置](docs/setup.md)安装依赖，并核对 [runtime.lock](simulation/runtime.lock) 中的版本。主车导航使用 CPU，无需安装 CUDA。
+
+### 2.2 Build From Source
+
+#### 2.2.1 Create Workspace
 
 ```bash
 git clone https://github.com/PnX-HKUSTGZ/sentry_navigation_RM27_dev.git
 cd sentry_navigation_RM27_dev
+```
+
+#### 2.2.2 Build
+
+```bash
 ./tools/setup
 ./tools/nav test
+```
+
+`./tools/setup` 提取旧仓库的[固定提交](simulation/revision)，编译仿真与导航，生成图纸并安装[示例训练地图](maps/rmuc2027-demo.tar.xz)。已有旧仓库时可[指定本地路径构建](docs/setup.md#offline)。
+
+> [!NOTE]
+> 仅修改 C++ 源码时执行 `./tools/nav compile`。修改 [navigation.yaml](config/navigation.yaml) 或 [navigation.rviz](config/navigation.rviz) 后重新启动即可。
+
+### 2.3 Running
+
+#### 2.3.1 单车仿真
+
+在仓库根目录启动 Gazebo、机器人、导航和 RViz。
+
+```bash
 ./tools/nav demo
 ```
 
-`tools/setup` 从团队旧仓库提取固定版本的仿真资源，编译仿真与导航，生成图纸并安装示例训练地图。已有本地旧仓库时可[离线构建](docs/setup.md#offline)。主车导航运行在 CPU 上，无需 CUDA。
+等待 RViz 显示 **READY**，用 **2D Goal Pose** 在可通行区域按住左键并拖动，松开后发送目标。只指定位置可用 **Publish Point**。按 `Ctrl+C` 退出。[RViz 操作与故障排查](docs/rviz-demo.md)
 
-在 RViz 显示 **READY** 后，选择 **2D Goal Pose**，在可通行区域按住鼠标左键并拖动指定终点朝向。只发坐标可用 **Publish Point**。等待 **ARRIVED** 后继续发点。按 `Ctrl+C` 关闭整套仿真。[图文操作说明](docs/rviz-demo.md)
-
-### 复现视频
-
-每次只运行一个场景。以下命令使用示例图或最近一次训练生成的 `updated` 地图。
+只显示 RViz，Gazebo 在后台运行。
 
 ```bash
-# 单车五圈
+./tools/nav demo --rviz-only
+```
+
+#### 2.3.2 适应性训练与建图
+
+使用带误差的图纸启动训练，采集本场观测。
+
+```bash
+./tools/nav evaluate survey_all --survey --actor patrol_all --map drawing --cad --stops
+```
+
+训练结束后，将下方 `TRAIN` 替换为本场输出目录。融合成功后，`updated` 指向新的训练地图。
+
+```bash
+TRAIN=.work/runs/训练批次目录/01
+./tools/nav adapt "$TRAIN"
+./tools/nav demo --map updated
+```
+
+完整流程见[建图与复测说明](evaluation/navigation/README.md)。
+
+#### 2.3.3 六洞环线与多车仿真
+
+每次运行一条命令。以下两条分别对应首页的两段演示。
+
+```bash
+# 单车跑五圈
 ./tools/nav demo --map updated --circuit --laps 5 --record
 
-# 五车三圈，复现录制时五台车均使用 CPU 导航的配置
+# 主车跑三圈，另外四台哨兵交叉巡航
 ./tools/nav demo --map updated --circuit --fleet --laps 3 --cpu --record
 ```
 
-去掉 `--record` 可只看窗口。换成 `--headless` 可无界面运行。录屏分段保存在 `.work/recordings/`，输出为原速。详见[连续行驶与录屏](docs/continuous.md)。
+录屏保存在 `.work/recordings/`，默认输出原速分段。去掉 `--record` 可只显示窗口，换成 `--headless` 可无界面运行。详见[环线与录屏](docs/continuous.md)。
 
-### 开发与复测
+### 2.4 Launch Arguments
 
-- [环境与编译](docs/setup.md) · [仿真版本与 ROS 接口](simulation/README.md) · [导航参数](config/navigation.yaml)
-- [从一场适应性训练到正式赛](evaluation/navigation/README.md) · [路线定义](evaluation/navigation/routes.json) · [场地坐标图](docs/maps/RMUC2027-XY.png)
-- [导航核心](src/sentry_navigation) · [C++ 回归测试](src/sentry_navigation/test/core.cpp) · [集成测试](tests)
+下表适用于 `./tools/nav demo`。可执行 `./tools/nav demo --help` 查看当前版本支持的参数。
 
-仿真资源来自 [PnX RM27 原工程](https://github.com/PnX-HKUSTGZ/sentry_navgation_RM27/tree/f7d555492f8ce8ae5d7963ad03563ee085dde8f4)。本仓库不包含实车驱动或硬件部署流程。
+| 参数 | 描述 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `--map` | 指定地图名称，也可选 `learned-*` 历史版本 | string | 依次查找 `updated`、`adapted`、`drawing`、`coarse` |
+| `--rviz-only` | 只打开 RViz，后台运行 Gazebo | flag | 关闭 |
+| `--headless` | 不打开 Gazebo 和 RViz 窗口，与 `--rviz-only` 互斥 | flag | 关闭 |
+| `--circuit` | 自动派发六洞环线目标 | flag | 关闭 |
+| `--laps` | 完成指定圈数后退出，需同时使用 `--circuit` | 正整数 | 单车环线持续运行 |
+| `--fleet` | 加入四台巡航车，需同时指定 `--circuit --laps N` | flag | 关闭 |
+| `--cpu` | 巡航车的全局定位搜索也使用 CPU | flag | 关闭，巡航车可用 CUDA |
+| `--record` | 录制两个窗口，需要 X11 或 WSLg，不能与 `--headless` 或 `--rviz-only` 同用 | flag | 关闭 |
+
+> [!TIP]
+> [导航参数](config/navigation.yaml)控制车速、自转和过洞策略。[环线目标](evaluation/navigation/circuit.py)和[巡航路线](evaluation/navigation/fleet.py)分别配置。修改路线后，可先用 `./tools/nav demo --headless --circuit --laps 1` 检查单车是否通过全部六个洞。
