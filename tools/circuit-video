@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -eo pipefail
+if [[ $# -ne 2 ]]; then
+  echo 'Usage: ./tools/circuit-video .work/runs/<batch>/01 output.mp4' >&2
+  exit 2
+fi
+run=$(realpath "$1")
+output=$(realpath -m "$2")
+cd "$(dirname "$0")/.."
+./simulation/sim check >/dev/null
+source_dir=evaluation/navigation/movie
+REPLAY_CACHE=$(mktemp -d "$PWD/.work/movie-XXXXXXXX")
+export REPLAY_CACHE
+trap 'rm -f -- "$REPLAY_CACHE/geo.bin" "$REPLAY_CACHE/scene.so" "$REPLAY_CACHE/demo.mp4"; rmdir "$REPLAY_CACHE"' EXIT
+if [[ -e /dev/dxg && -n "${DISPLAY:-}" ]]; then
+  export GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
+  unset LIBGL_ALWAYS_SOFTWARE
+fi
+g++ -std=c++17 -O3 -fPIC -shared "$source_dir/scene.cpp" -o "$REPLAY_CACHE/scene.so" $(pkg-config --cflags --libs Qt5Gui) -lGL
+python3 "$source_dir/geometry.py" "$REPLAY_CACHE/geo.bin"
+python3 "$source_dir/replay.py" "$run" "$REPLAY_CACHE/demo.mp4"
+mv "$REPLAY_CACHE/demo.mp4" "$output"

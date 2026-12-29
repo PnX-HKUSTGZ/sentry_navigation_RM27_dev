@@ -1,0 +1,252 @@
+[
+  {
+    "trial": "20261226-233644/01-minco_gt",
+    "revision": "f7d555492f8ce8ae5d7963ad03563ee085dde8f4",
+    "exit": 0,
+    "args": [
+      "ros2",
+      "launch",
+      "rm_27_stimulation",
+      "sim_with_nav.launch.py",
+      "world:=RMUC2027",
+      "gui:=false",
+      "gimbal_panel:=false",
+      "use_rviz:=false",
+      "hardware_acceleration:=true",
+      "use_sim_time:=true",
+      "navigation_mode:=minco",
+      "use_ground_truth_odom:=true",
+      "localization_mode:=auto"
+    ],
+    "hashes": {
+      "source.sha256": "918b1c07ddbc8db6f8c587a59f8a9a365b9135888f72c4a7f17ec5077bef008d",
+      "install.sha256": "b0cbe12b8341ec65c783a65d3bb6896de17d64e5a04be9471c0da7e493190511",
+      "protocol.json": "9034c4191dc1f27d53d0621748ebbe323f1ffa72833ec90cc274969a189a7f05"
+    }
+  },
+  {
+    "trial": "20261226-233644/02-legacy_gt",
+    "revision": "f7d555492f8ce8ae5d7963ad03563ee085dde8f4",
+    "exit": 0,
+    "args": [
+      "ros2",
+      "launch",
+      "rm_27_stimulation",
+      "sim_with_nav.launch.py",
+      "world:=RMUC2027",
+      "gui:=false",
+      "gimbal_panel:=false",
+      "use_rviz:=false",
+      "hardware_acceleration:=true",
+      "use_sim_time:=true",
+      "navigation_mode:=legacy",
+      "use_ground_truth_odom:=true",
+      "localization_mode:=auto"
+    ],
+    "hashes": {
+      "source.sha256": "918b1c07ddbc8db6f8c587a59f8a9a365b9135888f72c4a7f17ec5077bef008d",
+      "install.sha256": "b0cbe12b8341ec65c783a65d3bb6896de17d64e5a04be9471c0da7e493190511",
+      "protocol.json": "9034c4191dc1f27d53d0621748ebbe323f1ffa72833ec90cc274969a189a7f05"
+    }
+  },
+  {
+    "trial": "20261226-233644/03-minco_loop",
+    "revision": "f7d555492f8ce8ae5d7963ad03563ee085dde8f4",
+    "exit": 0,
+    "args": [
+      "ros2",
+      "launch",
+      "rm_27_stimulation",
+      "sim_with_nav.launch.py",
+      "world:=RMUC2027",
+      "gui:=false",
+      "gimbal_panel:=false",
+      "use_rviz:=false",
+      "hardware_acceleration:=true",
+      "use_sim_time:=true",
+      "navigation_mode:=minco",
+      "use_ground_truth_odom:=false",
+      "localization_mode:=loop"
+    ],
+    "hashes": {
+      "source.sha256": "918b1c07ddbc8db6f8c587a59f8a9a365b9135888f72c4a7f17ec5077bef008d",
+      "install.sha256": "b0cbe12b8341ec65c783a65d3bb6896de17d64e5a04be9471c0da7e493190511",
+      "protocol.json": "9034c4191dc1f27d53d0621748ebbe323f1ffa72833ec90cc274969a189a7f05"
+    }
+  },
+  {
+    "trial": "20261226-233644/04-minco_prior",
+    "revision": "f7d555492f8ce8ae5d7963ad03563ee085dde8f4",
+    "exit": 0,
+    "args": [
+      "ros2",
+      "launch",
+      "rm_27_stimulation",
+      "sim_with_nav.launch.py",
+      "world:=RMUC2027",
+      "gui:=false",
+      "gimbal_panel:=false",
+      "use_rviz:=false",
+      "hardware_acceleration:=true",
+      "use_sim_time:=true",
+      "navigation_mode:=minco",
+      "use_ground_truth_odom:=false",
+      "localization_mode:=prior_map"
+    ],
+    "hashes": {
+      "source.sha256": "918b1c07ddbc8db6f8c587a59f8a9a365b9135888f72c4a7f17ec5077bef008d",
+      "install.sha256": "b0cbe12b8341ec65c783a65d3bb6896de17d64e5a04be9471c0da7e493190511",
+      "protocol.json": "9034c4191dc1f27d53d0621748ebbe323f1ffa72833ec90cc274969a189a7f05"
+    }
+  },
+  {
+    "trial": "20261226-234127/01-minco_gt_pcd",
+    "revision": "f7d555492f8ce8ae5d7963ad03563ee085dde8f4",
+    "exit": 0,
+    "args": [
+      "ros2",
+      "launch",
+      "rm_27_stimulation",
+      "sim_with_nav.launch.py",
+      "world:=RMUC2027",
+      "gui:=false",
+      "gimbal_panel:=false",
+      "use_rviz:=false",
+      "hardware_acceleration:=true",
+      "use_sim_time:=true",
+      "navigation_mode:=minco",
+      "use_ground_truth_odom:=true",
+      "localization_mode:=auto"
+    ],
+    "hashes": {
+      "source.sha256": "918b1c07ddbc8db6f8c587a59f8a9a365b9135888f72c4a7f17ec5077bef008d",
+      "install.sha256": "b0cbe12b8341ec65c783a65d3bb6896de17d64e5a04be9471c0da7e493190511",
+      "protocol.json": "9034c4191dc1f27d53d0621748ebbe323f1ffa72833ec90cc274969a189a7f05"
+    }
+  },
+  {
+    "trial": "20261226-234127/02-minco_prior",
+    "revision": "f7d555492f8ce8ae5d7963ad03563ee085dde8f4",
+    "exit": 0,
+    "args": [
+      "ros2",
+      "launch",
+      "rm_27_stimulation",
+      "sim_with_nav.launch.py",
+      "world:=RMUC2027",
+      "gui:=false",
+      "gimbal_panel:=false",
+      "use_rviz:=false",
+      "hardware_acceleration:=true",
+      "use_sim_time:=true",
+      "navigation_mode:=minco",
+      "use_ground_truth_odom:=false",
+      "localization_mode:=prior_map"
+    ],
+    "hashes": {
+      "source.sha256": "918b1c07ddbc8db6f8c587a59f8a9a365b9135888f72c4a7f17ec5077bef008d",
+      "install.sha256": "b0cbe12b8341ec65c783a65d3bb6896de17d64e5a04be9471c0da7e493190511",
+      "protocol.json": "9034c4191dc1f27d53d0621748ebbe323f1ffa72833ec90cc274969a189a7f05"
+    }
+  },
+  {
+    "trial": "20261226-234127/03-minco_loop",
+    "revision": "f7d555492f8ce8ae5d7963ad03563ee085dde8f4",
+    "exit": 0,
+    "args": [
+      "ros2",
+      "launch",
+      "rm_27_stimulation",
+      "sim_with_nav.launch.py",
+      "world:=RMUC2027",
+      "gui:=false",
+      "gimbal_panel:=false",
+      "use_rviz:=false",
+      "hardware_acceleration:=true",
+      "use_sim_time:=true",
+      "navigation_mode:=minco",
+      "use_ground_truth_odom:=false",
+      "localization_mode:=loop"
+    ],
+    "hashes": {
+      "source.sha256": "918b1c07ddbc8db6f8c587a59f8a9a365b9135888f72c4a7f17ec5077bef008d",
+      "install.sha256": "b0cbe12b8341ec65c783a65d3bb6896de17d64e5a04be9471c0da7e493190511",
+      "protocol.json": "9034c4191dc1f27d53d0621748ebbe323f1ffa72833ec90cc274969a189a7f05"
+    }
+  },
+  {
+    "trial": "20261226-234127/04-legacy_gt",
+    "revision": "f7d555492f8ce8ae5d7963ad03563ee085dde8f4",
+    "exit": 0,
+    "args": [
+      "ros2",
+      "launch",
+      "rm_27_stimulation",
+      "sim_with_nav.launch.py",
+      "world:=RMUC2027",
+      "gui:=false",
+      "gimbal_panel:=false",
+      "use_rviz:=false",
+      "hardware_acceleration:=true",
+      "use_sim_time:=true",
+      "navigation_mode:=legacy",
+      "use_ground_truth_odom:=true",
+      "localization_mode:=auto"
+    ],
+    "hashes": {
+      "source.sha256": "918b1c07ddbc8db6f8c587a59f8a9a365b9135888f72c4a7f17ec5077bef008d",
+      "install.sha256": "b0cbe12b8341ec65c783a65d3bb6896de17d64e5a04be9471c0da7e493190511",
+      "protocol.json": "9034c4191dc1f27d53d0621748ebbe323f1ffa72833ec90cc274969a189a7f05"
+    }
+  },
+  {
+    "trial": "20261226-234127/05-minco_gt",
+    "revision": "f7d555492f8ce8ae5d7963ad03563ee085dde8f4",
+    "exit": 0,
+    "args": [
+      "ros2",
+      "launch",
+      "rm_27_stimulation",
+      "sim_with_nav.launch.py",
+      "world:=RMUC2027",
+      "gui:=false",
+      "gimbal_panel:=false",
+      "use_rviz:=false",
+      "hardware_acceleration:=true",
+      "use_sim_time:=true",
+      "navigation_mode:=minco",
+      "use_ground_truth_odom:=true",
+      "localization_mode:=auto"
+    ],
+    "hashes": {
+      "source.sha256": "918b1c07ddbc8db6f8c587a59f8a9a365b9135888f72c4a7f17ec5077bef008d",
+      "install.sha256": "b0cbe12b8341ec65c783a65d3bb6896de17d64e5a04be9471c0da7e493190511",
+      "protocol.json": "9034c4191dc1f27d53d0621748ebbe323f1ffa72833ec90cc274969a189a7f05"
+    }
+  },
+  {
+    "trial": "20261226-234127/06-minco_gt_pcd",
+    "revision": "f7d555492f8ce8ae5d7963ad03563ee085dde8f4",
+    "exit": 0,
+    "args": [
+      "ros2",
+      "launch",
+      "rm_27_stimulation",
+      "sim_with_nav.launch.py",
+      "world:=RMUC2027",
+      "gui:=false",
+      "gimbal_panel:=false",
+      "use_rviz:=false",
+      "hardware_acceleration:=true",
+      "use_sim_time:=true",
+      "navigation_mode:=minco",
+      "use_ground_truth_odom:=true",
+      "localization_mode:=auto"
+    ],
+    "hashes": {
+      "source.sha256": "918b1c07ddbc8db6f8c587a59f8a9a365b9135888f72c4a7f17ec5077bef008d",
+      "install.sha256": "b0cbe12b8341ec65c783a65d3bb6896de17d64e5a04be9471c0da7e493190511",
+      "protocol.json": "9034c4191dc1f27d53d0621748ebbe323f1ffa72833ec90cc274969a189a7f05"
+    }
+  }
+]

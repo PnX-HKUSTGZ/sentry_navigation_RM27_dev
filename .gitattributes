@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.mp4 binary
+*.jpg binary
+*.png binary
+*.xz binary
+
+# A unified diff uses a single space for an empty context line.
+simulation/v2.patch whitespace=-blank-at-eol

@@ -1,0 +1,21 @@
+sentry_navigation:
+  ros__parameters:
+    use_sim_time: true
+    # Only the home half of the field, never the simulator's spawn position or yaw.
+    team_side: -1
+    # Fixed simulator start zone is level, with space for an upright head.
+    # Permit a stationary turret survey only after repeated failed searches.
+    open_start_zone: true
+    max_speed: 2.95
+    # Open, straight run over a grade. Approaches keep the 2 m/s grade cap.
+    slope_speed: 2.38
+    gate_speed: 1.28
+    # Interior only, after measuring a long, level passage in the survey.
+    level_gate_speed: 1.72
+    gate_speed_profile: true
+    shortest_distance: false
+    chassis_spin_rate: 2.4
+    # Require the front face for gate admission. The test-only opt-in permits
+    # another axis of the square envelope when the drive fails its yaw probe.
+    allow_axis_fallback: false
+    sweep: true

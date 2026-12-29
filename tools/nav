@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -eo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+source "$root/simulation/profile.bash"
+unset AMENT_PREFIX_PATH COLCON_PREFIX_PATH CMAKE_PREFIX_PATH PYTHONPATH LD_LIBRARY_PATH
+unset GZ_SIM_RESOURCE_PATH GZ_SIM_SYSTEM_PLUGIN_PATH
+case "${1:-}" in
+  demo|run|evaluate|drive-test) ;;  # WSLg offscreen Gazebo needs the XWayland display.
+  *) unset DISPLAY WAYLAND_DISPLAY ;;
+esac
+unset ROS_STATIC_PEERS ROS_DISCOVERY_SERVER FASTDDS_DEFAULT_PROFILES_FILE FASTRTPS_DEFAULT_PROFILES_FILE
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/lib/wsl/lib
+source /opt/ros/jazzy/setup.bash
+export OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1 NO_COLOR=1
+export OMP_WAIT_POLICY="${OMP_WAIT_POLICY:-PASSIVE}"
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST RMW_IMPLEMENTATION=rmw_fastrtps_cpp GZ_IP=127.0.0.1
+action=${1:-help}
+if [[ $# -gt 0 ]]; then shift; fi
+prepare_clearance_kernel() {
+  local source_file=evaluation/navigation/clearance.cpp kernel=.work/clearance libraries
+  if [[ ! -x "$kernel" || "$source_file" -nt "$kernel" ]]; then
+    mkdir -p .work
+    libraries=$(pkg-config --cflags --libs fcl)
+    g++ -O3 "$source_file" -o "$kernel.$BASHPID" $libraries -std=c++17
+    mv "$kernel.$BASHPID" "$kernel"
+  fi
+}
+case "$action" in
+  drawing) exec python3 tools/drawing.py;;
+  envelope) ./simulation/sim check >/dev/null
+            export NAV_BIN="$root/install/sentry_navigation/lib/sentry_navigation"
+            exec python3 evaluation/navigation/envelope.py "$@";;
+  audit) exec python3 evaluation/navigation/map_score.py "$@";;
+  hinge) exec python3 evaluation/navigation/hinge.py "$@";;
+  clearance)
+    prepare_clearance_kernel
+    exec python3 evaluation/navigation/clearance.py "$@";;
+  check) ./simulation/sim check; exec python3 tests/baseline.py;;
+  build-cuda)
+    cmake -S src/sentry_navigation -B .work/cuda -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_TESTING=OFF -DENABLE_CUDA_SEARCH=ON
+    cmake --build .work/cuda --target sentry_inspect --parallel 3
+    test -s .work/cuda/search_ptx.hpp || { echo "CUDA requires Clang with NVPTX"; exit 1; }
+    exit 0;;
+  build|compile)
+    ./simulation/sim check
+    export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-3}
+    colcon build --base-paths src --executor sequential --packages-select sentry_navigation \
+      --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DENABLE_CUDA_SEARCH=ON "$@"
+    if [[ "$action" == compile ]]; then exit 0; fi
+    python3 tools/terrain.py "$RM27_BASE" .work/map
+    python3 tools/terrain.py "$RM27_BASE" .work/coarse --coarse
+    exit 0;;
+  demo|test|inspect|run|evaluate|drive-test|adapt|online|replay|occlusion|retrack|bootstrap|stress|coverage|profiles|report|tracks) ;;
+  *) echo "tools/nav {demo,build,compile,build-cuda,check,test,drawing,inspect,run,evaluate,drive-test,adapt,online,audit,replay,occlusion,retrack,bootstrap,stress,coverage,profiles,report,tracks,clearance,hinge,envelope}"
+     if [[ "$action" == help ]]; then exit 0; fi
+     exit 2;;
+esac
+source "$cache/install/local_setup.bash"
+rm27_configure_transport
+source "$root/install/local_setup.bash"
+export NAV_BIN="$root/install/sentry_navigation/lib/sentry_navigation"
+case "$action" in
+  demo)
+    if [[ " $* " == *" --record "* ]]; then
+      mkdir -p .work/flow
+      g++ -std=c++17 -O3 evaluation/navigation/record.cpp -o ".work/flow/record.$BASHPID" \
+        $(pkg-config --cflags --libs x11 xext libavcodec libavformat libavutil libswscale)
+      mv ".work/flow/record.$BASHPID" .work/flow/record
+    fi
+    exec python3 evaluation/navigation/demo.py "$@";;
+  adapt) exec python3 tools/adapt.py "$@";;
+  replay) exec python3 evaluation/navigation/replay.py "$@";;
+  occlusion) exec python3 evaluation/navigation/occlusion.py "$@";;
+  retrack) exec python3 evaluation/navigation/retrack.py "$@";;
+  bootstrap) exec python3 evaluation/navigation/bootstrap.py "$@";;
+  stress) exec python3 evaluation/navigation/stress.py "$@";;
+  report) if [[ " $* " == *" --full "* ]]; then prepare_clearance_kernel; fi
+          exec python3 evaluation/navigation/report.py "$@";;
+  tracks) exec python3 evaluation/navigation/tracks.py "$@";;
+  test) colcon test --packages-select sentry_navigation --return-code-on-test-failure --event-handlers console_direct+
+        colcon test-result --verbose
+        prepare_clearance_kernel
+        python3 evaluation/navigation/envelope.py
+        python3 tests/navigation.py
+        python3 tests/rviz_demo.py;;
+  drive-test) ./simulation/sim check; exec python3 evaluation/navigation/drive_response.py;;
+  inspect) exec "$NAV_BIN/sentry_inspect" "$@";;
+  online) exec "$NAV_BIN/sentry_online" "$@";;
+  profiles) exec python3 evaluation/navigation/route_profiles.py "$@";;
+  coverage) exec "$NAV_BIN/sentry_coverage" "$@" --protocol "$root/evaluation/baseline/protocol.json";;
+  *) ./simulation/sim check; exec python3 evaluation/navigation/run.py "$action" "$@";;
+esac

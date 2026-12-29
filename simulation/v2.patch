@@ -1,0 +1,126 @@
+--- a/src/cmd_vel_pose_control_system.cpp
++++ b/src/cmd_vel_pose_control_system.cpp
+@@ -135,12 +135,13 @@
+       this->planarVelocityPi_.Reset();
+       this->stictionAssist_.Reset();
+     }
+-    auto vx = commandActive ? this->ClampFinite(cmd.linear().x(),
+-                                                this->maxLinearVelocity_)
+-                            : 0.0;
+-    auto vy = commandActive ? this->ClampFinite(cmd.linear().y(),
+-                                                this->maxLinearVelocity_)
+-                            : 0.0;
++    // Bound the body-frame vector before rotating it into the world. Scaling
++    // both axes together also preserves the direction of diagonal commands.
++    auto velocity = commandActive
++        ? this->ClampMagnitude({cmd.linear().x(), cmd.linear().y()}, this->maxLinearVelocity_)
++        : PlanarForce{};
++    const double vx = velocity.x;
++    const double vy = velocity.y;
+     auto wz = commandActive ? this->ClampFinite(cmd.angular().z(),
+                                                 this->maxAngularVelocity_)
+                             : 0.0;
+@@ -194,10 +195,24 @@
+                                            currentLinear.Y(), dt,
+                                            this->stictionAssistConfig_)
+             : PlanarForce{};
+-    const auto assistedForce =
++    auto assistedForce =
+         this->ClampMagnitude({planarForceCommand.x + stictionAssist.x,
+                               planarForceCommand.y + stictionAssist.y},
+                              this->maxPlanarForce_);
++    // Do not let stored integral effort accelerate past the speed limit.
++    // Keep tangential steering and braking, and leave contacts to the solver.
++    const auto speed = std::hypot(currentLinear.X(), currentLinear.Y());
++    if (this->maxLinearVelocity_ > 0.0 && speed > 0.0) {
++      const double nx = currentLinear.X() / speed;
++      const double ny = currentLinear.Y() / speed;
++      const double outward = assistedForce.x * nx + assistedForce.y * ny;
++      const double available = this->linearVelocityGain_ *
++          std::max(0.0, this->maxLinearVelocity_ - speed);
++      if (outward > available) {
++        assistedForce.x -= (outward - available) * nx;
++        assistedForce.y -= (outward - available) * ny;
++      }
++    }
+     const auto planarForce =
+         gz::math::Vector3d(assistedForce.x, assistedForce.y, 0.0);
+ 
+--- a/include/rm_27_stimulation/pose_imu.hpp
++++ b/include/rm_27_stimulation/pose_imu.hpp
+@@ -57,7 +57,14 @@
+   auto *id = message.mutable_header()->add_data();
+   id->set_key("frame_id");
+   id->add_value(frame);
+-  gz::msgs::Set(message.mutable_orientation(), middle.pose.Rot());
++  // The simulated IMU supplies gyro and specific force only. Publishing
++  // world attitude here would expose ground truth to sensor-only estimators.
++  message.mutable_orientation()->set_w(1.0);
++  auto *covariance = message.mutable_orientation_covariance();
++  covariance->add_data(-1.0f);
++  for (int i = 1; i < 9; ++i) {
++    covariance->add_data(0.0f);
++  }
+   gz::msgs::Set(message.mutable_angular_velocity(),
+                middle.pose.Rot().RotateVectorReverse(omega));
+   gz::msgs::Set(message.mutable_linear_acceleration(),
+--- a/src/ground_truth_localizer.cpp
++++ b/src/ground_truth_localizer.cpp
+@@ -521,11 +521,6 @@
+     }
+ 
+     const ReadyScan & ready = ready_scans.back();
+-    // Seed remote TF consumers before reconstruction. The ROG cloud filter
+-    // normally uses the paired odometry pose directly, but other consumers and
+-    // its fail-closed compatibility fallback may still request scan-time TF.
+-    // A transform for a superseded scan remains valid acquisition-time history.
+-    publishScanTimeBaseTransform(ready);
+     bool replaced_pending_scan = false;
+     {
+       std::lock_guard<std::mutex> lock(scan_worker_mutex_);
+@@ -657,13 +652,9 @@
+     registered_scan.header.stamp = ready.message->header.stamp;
+     registered_scan.header.frame_id = odom_frame_;
+ 
+-    // Publish the acquisition-time TF, lidar odometry, and registered cloud
+-    // together after all expensive reconstruction/compaction work. Publishing
+-    // TF and odometry at enqueue time let the worker delay separate this trio
+-    // by hundreds of milliseconds under load, and it also emitted poses for
+-    // scans later superseded in the single-slot worker mailbox.
+-    publishScanTimeBaseTransform(ready);
+-
++    // publishRawGroundTruth already broadcast the two bracketing poses.
++    // TF interpolates them at acquisition time. Replaying that older stamp
++    // here would move the live odom -> base transform backwards.
+     nav_msgs::msg::Odometry lidar_odometry;
+     lidar_odometry.header.stamp = ready.message->header.stamp;
+     lidar_odometry.header.frame_id = odom_frame_;
+@@ -684,16 +675,6 @@
+     lidar_odometry.twist.twist.angular.z += angular_joint.z();
+     lidar_odometry_pub_->publish(lidar_odometry);
+     registered_scan_pub_->publish(registered_scan);
+-  }
+-
+-  void publishScanTimeBaseTransform(const ReadyScan & ready)
+-  {
+-    geometry_msgs::msg::TransformStamped base_transform;
+-    base_transform.header.stamp = ready.message->header.stamp;
+-    base_transform.header.frame_id = odom_frame_;
+-    base_transform.child_frame_id = robot_base_frame_;
+-    base_transform.transform = tf2::toMsg(ready.state.odom_to_base);
+-    tf_broadcaster_->sendTransform(base_transform);
+   }
+ 
+   void logDrops(const DropStatistics & drops)
+--- a/urdf/simulation_waking_robot.xacro
++++ b/urdf/simulation_waking_robot.xacro
+@@ -70,6 +70,9 @@
+     <collision>
+       <surface>
+         <friction>
++          <!-- No extra spin brake on an omni wheel. Sliding friction and its
++               moment about the chassis centre still come from each contact. -->
++          <torsional><coefficient>0.0</coefficient></torsional>
+           <bullet>
+             <friction>${omni_friction}</friction>
+             <friction2>${omni_friction}</friction2>

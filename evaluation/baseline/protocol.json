@@ -1,0 +1,22 @@
+{
+  "world": "RMUC2027",
+  "profiles": {
+    "minco_gt": ["minco", "ground_truth"],
+    "legacy_gt": ["legacy", "ground_truth"],
+    "minco_loop": ["minco", "loop"],
+    "minco_prior": ["minco", "prior_map"]
+  },
+  "route": [
+    ["exit", -9.5, 3.1],
+    ["diagonal", -7.0, 5.8],
+    ["pillar", -7.2, -0.3],
+    ["return", -10.0, 3.1]
+  ],
+  "startup_wall_s": 90,
+  "leg_wall_s": 90,
+  "leg_sim_s": 25,
+  "settle_sim_s": 0.8,
+  "stop_window_s": 0.3,
+  "max_error_m": 0.30,
+  "stop_below_mps": 0.05
+}

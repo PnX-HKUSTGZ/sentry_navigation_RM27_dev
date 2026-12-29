@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Build the pinned simulation, navigation and demo map from a fresh checkout.
+set -eo pipefail
+cd "$(dirname "$0")/.."
+root="$PWD"
+rev=$(cat simulation/revision)
+[[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+if [[ ! -f /opt/ros/jazzy/setup.bash ]]; then
+    echo "ROS 2 Jazzy not found. See docs/setup.md." >&2
+    exit 1
+fi
+cut -f1 simulation/runtime.lock | xargs dpkg-query -W | diff -u simulation/runtime.lock - || {
+    echo "Simulation package mismatch. See docs/setup.md." >&2
+    exit 1
+}
+mkdir -p .work
+if [[ -z "${RM27_REPO:-}" ]]; then
+    existing="$root/../sentry_replace_gicp_relocalization"
+    if git -C "$existing" cat-file -e "$rev^{commit}" 2>/dev/null; then
+        RM27_REPO="$existing"
+    else
+        RM27_REPO="$root/.work/rm27-upstream.git"
+        if [[ ! -d "$RM27_REPO" ]]; then git init --quiet --bare "$RM27_REPO"; fi
+        if ! git -C "$RM27_REPO" cat-file -e "$rev^{commit}" 2>/dev/null; then
+            git -C "$RM27_REPO" fetch --depth=1 --no-tags \
+                https://github.com/PnX-HKUSTGZ/sentry_navgation_RM27.git "$rev"
+        fi
+    fi
+fi
+export RM27_REPO
+git -C "$RM27_REPO" cat-file -e "$rev^{commit}" || {
+    echo "RM27_REPO must contain $rev" >&2
+    exit 1
+}
+
+./simulation/sim build
+./simulation/sim check
+./tools/nav build
+./tools/nav drawing
+# Never replace a user's training output, including a broken symlink.
+if [[ ! -e .work/updated && ! -L .work/updated ]]; then
+    echo 'ebd60d04caf0567fb8cfce178d9f72f44c8abd2fd12cae1ae5e2f96da2789ecb  maps/rmuc2027-demo.tar.xz' | sha256sum -c -
+    demo=$(mktemp -d .work/learned-XXXXXXXX)
+    tar -xJf maps/rmuc2027-demo.tar.xz --no-same-owner -C "$demo"
+    ln -sT "${demo##*/}" .work/updated
+else
+    echo "Keeping existing .work/updated"
+fi
+echo 'Ready. Run ./tools/nav test or ./tools/nav demo'

@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+set -eo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+source "$root/simulation/profile.bash"
+old=${RM27_REPO:-"$root/../sentry_replace_gicp_relocalization"}
+old=$(realpath -m "$old")
+action=${1:-help}
+if [[ $# -gt 0 ]]; then shift; fi
+
+# Ignore inherited overlays, especially older builds of the same ROS packages.
+unset AMENT_PREFIX_PATH COLCON_PREFIX_PATH CMAKE_PREFIX_PATH PYTHONPATH LD_LIBRARY_PATH
+unset GZ_SIM_RESOURCE_PATH GZ_SIM_SYSTEM_PLUGIN_PATH
+# Avoid CMake walking Windows directories on WSL.
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/lib/wsl/lib
+source /opt/ros/jazzy/setup.bash
+export PYTHONDONTWRITEBYTECODE=1
+# Record the versions used on the baseline machine, including the physics library.
+lock="$root/simulation/runtime.lock"
+cut -f1 "$lock" | xargs dpkg-query -W | diff -u "$lock" - || {
+    echo "Gazebo/ROS packages differ from simulation/runtime.lock" >&2
+    exit 1
+}
+digest() {
+    local paths=(reference install)
+    if [[ "$RM27_SIM_VERSION" == v2 ]]; then
+        paths+=(patched)
+        (cd "$root/simulation" && sha256sum v2.patch prepare.py)
+    fi
+    (cd "$cache" && find "${paths[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+}
+if [[ $action == build ]]; then
+    git -C "$old" cat-file -e "$rev^{commit}" || {
+        echo "Set RM27_REPO to a local checkout containing $rev" >&2; exit 1
+    }
+    mkdir -p "$cache"
+    cd "$cache"
+    touch ../COLCON_IGNORE
+    rm -f SHA256SUMS
+    # Always rebuild in an empty tree. Never read the old working copy or its install/.
+    rm -rf reference build install patched
+    mkdir reference
+    bringup=src/pnx-launch/launch_bringup
+    git -C "$old" archive "$rev" src/pnx-stimulation/{rm_27_stimulation,ign_sim_pointcloud_tool} \
+        "$bringup"/{map,pcd}/simulation/RMUC2027'*' \
+        "$bringup"/config/simulation/{nav2,minco}_params.yaml | tar -x -C reference
+    packages=reference/src/pnx-stimulation
+    if [[ "$RM27_SIM_VERSION" == v2 ]]; then
+        cp -a reference patched
+        packages=patched/src/pnx-stimulation
+        patch --batch --fuzz=0 -d "$packages/rm_27_stimulation" -p1 < "$root/simulation/v2.patch"
+        python3 "$root/simulation/prepare.py" "$cache"
+    fi
+    CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-3} colcon build \
+        --base-paths "$packages" --executor sequential \
+        --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+    # The upstream collision-cache plugin requires an absolute mesh_directory.
+    python3 - <<'PYTHON'
+import os
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+field = Path(os.environ["RM27_SIM_PREFIX"]) / "rm_27_stimulation/share/rm_27_stimulation/meshes/RM27_battlefield_collision"
+model = field / "model.sdf"
+data = model.read_text()
+start = data.index("<mesh_directory>") + len("<mesh_directory>")
+end = data.index("</mesh_directory>", start)
+directory = (field / "meshes/collision").resolve(strict=True)
+model.write_text(data[:start] + escape(str(directory)) + data[end:])
+PYTHON
+    digest > SHA256SUMS.tmp
+    mv SHA256SUMS.tmp SHA256SUMS
+    echo "RMUC2027 ready: $RM27_SIM_ID"
+    exit 0
+fi
+case "$action" in
+    check|run|test) ;;
+    *) echo "Usage: simulation/sim build | check | run [gui:=true] [use_ground_truth_odom:=false] [navigation_mode:=minco] | test"; exit 2 ;;
+esac
+if [[ ! -f "$cache/SHA256SUMS" ]]; then
+    echo "Run simulation/sim build first" >&2; exit 1
+fi
+digest | diff -q "$cache/SHA256SUMS" - || {
+    echo "Simulation cache changed. Run simulation/sim build." >&2; exit 1
+}
+source "$cache/install/local_setup.bash"
+rm27_configure_transport
+case "$action" in
+    check)
+        echo "RMUC2027 $RM27_SIM_ID verified"
+        if [[ "$RM27_SIM_VERSION" == v2 ]]; then
+            echo "Collision and map provenance: $RM27_BASE/pcd/simulation/RMUC2027_runtime.json"
+        fi
+        echo "$RM27_BASE" ;;
+    run)
+        for arg in "$@"; do
+            case "$arg" in
+                world:=RMUC2027|gui:=*|gimbal_panel:=*|hardware_acceleration:=*|use_ground_truth_odom:=*|navigation_mode:=*) ;;
+                *) echo "Not a frozen simulation option: $arg" >&2; exit 2 ;;
+            esac
+        done
+        if [[ "$RM27_SIM_VERSION" == v2 ]]; then
+            exec python3 "$root/simulation/supervise.py" "$root/launch/rmuc2027.launch.py" "$@"
+        fi
+        exec ros2 launch "$root/launch/rmuc2027.launch.py" "$@" ;;
+    test) exec python3 "$root/tests/simulation.py" "$@" ;;
+esac

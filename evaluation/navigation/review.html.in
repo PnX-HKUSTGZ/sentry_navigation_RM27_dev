@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>哨兵导航 · 仿真复盘</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f7;color:#152932;font:15px/1.6 system-ui,"Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1120px;margin:auto;padding:36px 4%}
+h1,h2,p{margin:0}h1{font-size:28px}h2{font-size:17px}h2 small{font-weight:400}
+header,section,.rail{margin-bottom:17px}
+small,.note{font-size:13px;color:#4b616c}
+b{font-weight:620}
+.row,.stats,.rail,.legend,.leg{display:flex;display:-webkit-flex;align-items:center;-webkit-align-items:center;flex-wrap:wrap;-webkit-flex-wrap:wrap}
+.row,.rail{justify-content:space-between;-webkit-justify-content:space-between}
+header .note{letter-spacing:1.1px;color:#12695d;font-size:12px;font-weight:650}
+label{font-weight:600}
+select,button{font:inherit;color:inherit;background:#fff;border:1px solid #c4d2d7;border-radius:7px;min-height:42px;cursor:pointer}
+select{max-width:100%;padding:4px 8px}
+#choose{flex:1;-webkit-flex:1;min-width:0;margin:4px 12px;font-weight:500}
+section,.stats{background:#fff;border:1px solid #dce4e8;border-radius:12px;padding:19px 22px}
+#condition{overflow-wrap:anywhere}
+.stats{margin-bottom:17px;padding:9px 20px}
+.stat{flex:1 0 132px;-webkit-flex:1 0 132px;min-width:125px;margin:7px 3px}
+.stat strong{display:block;font-size:23px;line-height:1.45;font-weight:610}
+#verdict{display:inline-block;padding:4px 10px;font-weight:640;border-radius:6px;background:#e6ecef}
+#verdict.good{background:#e0f2ed;color:#14594e}
+#verdict.bad{background:#fceae7;color:#9e3522}
+.legend{margin:5px 0;font-size:13px;color:#374e59}
+.legend span{margin-right:16px;white-space:nowrap}
+.legend i{display:inline-block;width:12px;height:9px;border-radius:2px;margin-right:5px}
+canvas{display:block;width:100%;height:auto;margin:10px 0 4px}
+#mapHead{padding-bottom:3px}
+#legLabel{display:inline-block;max-width:100%}
+#legSelect{font-size:14px;min-height:38px;font-weight:400}
+#context{overflow-wrap:anywhere}
+#profile{cursor:crosshair}#profile:focus{outline:2px solid #3679b4}#heightDetail{margin:5px 0;color:#173d50}
+#readout{min-height:25px;font-size:14px;margin-top:8px}
+#timeLegend{margin-top:10px}
+.leg{width:100%;border:0;text-align:left;background:transparent;padding:7px 0;border-radius:5px;font-size:14px}
+.leg:hover{background:#f4f7f8}
+.leg[aria-pressed=true]{background:#e6f1f6}
+.leg b{padding:0 5px;width:27%;line-height:1.4;overflow-wrap:anywhere}
+.value{width:18%;text-align:right;padding-right:5px;font-size:13px}
+.failed{color:#9e3522}
+.strip{display:flex;display:-webkit-flex;width:55%;height:14px;border-radius:3px;overflow:hidden;background:#f3f5f6}
+.strip span{display:block;height:100%}
+#evidence{margin-top:9px}
+#evidence p{margin:6px 0;overflow-wrap:anywhere}
+details{margin:13px 0 5px;overflow-wrap:anywhere}
+summary{cursor:pointer;color:#18495e;font-weight:620}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:9px 0}
+td,th{text-align:right;padding:7px 5px;border-bottom:1px solid #e4eaec}
+td:first-child,th:first-child{text-align:left;overflow-wrap:anywhere}
+th{color:#4b616c;font-weight:500}
+code{font-size:12px;word-break:break-all}
+@media(max-width:640px){
+main{padding:17px 10px}h1{font-size:22px}section,.stats{padding:12px}
+.stats{display:block;font-size:0}.stat{min-width:0;width:47%;display:inline-block;font-size:14px}
+.stat strong{font-size:20px}.stat small{font-size:12px}
+header .note{letter-spacing:.3px;font-size:11px}
+#choose{flex:0 0 100%;-webkit-flex:0 0 100%;margin:8px 0;font-size:14px}
+#legLabel{width:100%;margin-top:5px}#legSelect{display:block;width:100%}
+.leg{display:block;position:relative;padding-top:2px}
+.leg b{display:inline-block;width:59%}.value{position:absolute;right:0;top:2px;width:41%}
+.strip{width:96%;margin:5px 5px 2px;height:10px}
+table{font-size:12px;table-layout:fixed}td,th{padding:5px 2px;word-break:break-word}
+.legend span{margin-right:9px}
+}
+</style></head>
+<body><main>
+<header><div class="note">ROBOMASTER　/　RMUC 2027　·　冻结仿真</div>
+<h1>哨兵导航复盘</h1>
+<p class="note" id="context"></p></header>
+<div class="rail"><label for="choose">试验</label><select id="choose"></select><span id="verdict" role="status"></span></div>
+<div class="stats" id="overview"></div>
+<section>
+<div class="row" id="mapHead"><h2>行驶轨迹</h2><label id="legLabel"><select aria-label="路段" id="legSelect"></select></label></div>
+<p class="note" id="condition"></p>
+<canvas id="arena" role="img" aria-label="独立评分轨迹与目标点"></canvas>
+<div class="legend" id="mapLegend"></div>
+<div id="readout" aria-live="polite"></div>
+</section>
+<section id="relief" hidden>
+<div class="row"><h2>底盘高度变化</h2><small id="gradeStats"></small></div>
+<canvas id="profile" tabindex="0" role="slider" aria-valuemin="0" aria-label="在高度曲线上定位底盘"></canvas>
+<p id="heightDetail" class="note"></p>
+<p class="note">横轴为各段行驶与停靠用时之和，纵轴为相对所选起点的高度。转折需反向变化至少 4.8 厘米才计数。额外起伏为各段累计升降减去各自净高差的绝对值，也包含必经坡道。</p>
+</section>
+<section>
+<div class="row"><h2>逐段耗时</h2><small id="scale"></small></div>
+<div id="timeLegend" class="legend"></div>
+<div id="bars"></div><p id="timing" class="note"></p>
+</section>
+<section>
+<h2>独立复核</h2>
+<div id="evidence"></div>
+<div id="gates"></div>
+<details><summary>版本与记录摘要</summary><div id="meta"></div></details>
+</section>
+<p class="note">轨迹取自独立评分记录，仅供事后复盘，展示时已降采样。车辆间距按投影轮廓统计，负数表示重叠。车体净距排除接地车轮，洞顶与侧墙的网格复核包含车轮。采样净距不能代表实际机械公差。</p>
+</main>
+<script type="application/json" id="data">@DATA@</script>
+<script>
+(function(){
+"use strict";
+function el(id){return document.getElementById(id)}
+function add(parent,type,text,cls){
+  var n=document.createElement(type);if(cls)n.className=cls;
+  n.textContent=text;parent.appendChild(n);return n;
+}
+function number(x,n,u){return typeof x==="number" && isFinite(x)?x.toFixed(n)+(u||""):"—"}
+function short(x){return (x||"—").slice(0,10)}
+function clear(id){var a=el(id);a.textContent="";return a}
+function flag(x){return x===true?"通过":x===false?"未通过":"未复核"}
+function legend(id,parts){
+  var node=clear(id);
+  parts.forEach(function(pair){
+    var s=add(node,"span","");add(s,"i","").style.backgroundColor=pair[1];
+    s.appendChild(document.createTextNode(pair[0]));
+  });
+}
+function metric(title,value){
+  var a=add(el("overview"),"div","","stat");
+  add(a,"small",title);add(a,"strong",value);
+}
+var data=JSON.parse(el("data").textContent),runs=data.runs,current,leg=-1,image=null;
+var phase=[
+  ["行驶","#185d87",["drive"]],["观察","#6ca7bd",["view"]],
+  ["等待与让行","#bd7138",["wait"]],["对正","#bd8e25",["align"]],
+  ["折叠与抬升","#9174aa",["fold","raise"]],["穿洞","#008772",["cross"]],
+  ["窄口与停靠","#7e9461",["narrow","dock"]],["停稳","#4e586a",["settle"]],
+  ["其他","#acb8bc",["other"]],["记录缺口","#d4dcdf",["unknown"]]
+];
+var colors={line:"#005ec6",start:"#172f41",target:"#126f5d",failed:"#b93022",car:"#ba5d16"};
+function option(node,value,text){add(node,"option",text).value=String(value)}
+function name(r){
+  var p=[r.course,r.actor,r.random_seed,r.dropout,r.cancel_phase?"取消 "+r.cancel_phase:null,
+        r.boot_shadow?"遮挡 "+r.boot_shadow:null,r.distance_only?"距离优先":null];
+  return p.filter(Boolean).join(" · ");
+}
+runs.forEach(function(r,i){
+  var mark=r.full_verified===true?"✓ ":r.full_verified===false||r.evaluation_passed===false?"× ":"";
+  option(el("choose"),i,mark+name(r)+"　"+r.run.slice(-7));
+});
+var traceSamples=[],cursor=-1,duration=0,originHeight=0;
+function prepareProfile(){
+  var source=leg<0?current:current.legs[leg],start=0;
+  traceSamples=[];cursor=-1;
+  current.legs.forEach(function(item,index){
+    if(leg>=0&&leg!==index)return;
+    if(typeof item.height_excess_m==="number"){
+      item.track.forEach(function(line){
+        line.forEach(function(p){
+          if(p.length<4||p[2]<item.start||p[2]>item.finish)return;
+          traceSamples.push({p:p,t:start+p[2]-item.start,k:index,begin:item.start});
+        });
+      });
+    }
+    start+=item.sim_s||0;
+  });
+  duration=start;
+  var panel=el("relief");
+  panel.hidden=traceSamples.length<2||!(duration>0);
+  if(panel.hidden)return;
+  originHeight=traceSamples[0].p[3];
+  el("profile").setAttribute("aria-valuemax",String(traceSamples.length-1));
+  el("gradeStats").textContent=(leg<0?source.profiled_legs+" 段有记录　":"")+
+    "上坡 "+source.climbs+" 次　下坡 "+source.descents+" 次　额外起伏 "+number(100*source.height_excess_m,1," cm");
+}
+function profile(){
+  if(el("relief").hidden)return;
+  var c=el("profile"),ctx=c.getContext("2d"),ratio=window.devicePixelRatio||1;
+  var w=c.clientWidth||600,h=148,x0=40,x1=w-24,y0=18,y1=h-29;
+  c.width=w*ratio;c.height=h*ratio;c.style.height=h+"px";ctx.scale(ratio,ratio);
+  function x(t){return x0+(x1-x0)*t/duration}
+  function z(s){return 100*(s.p[3]-originHeight)}
+  var lo=0,hi=0;
+  traceSamples.forEach(function(s){lo=Math.min(lo,z(s));hi=Math.max(hi,z(s))});
+  lo=Math.floor((lo-.5)/10)*10;hi=Math.ceil((hi+.5)/10)*10;
+  function y(a){return y1-(y1-y0)*(a-lo)/(hi-lo)}
+  ctx.fillStyle="#4b616c";ctx.font="12px sans-serif";ctx.textAlign="right";ctx.lineWidth=1;
+  var step=hi-lo>50?20:10;
+  for(var a=Math.ceil(lo/step)*step;a<=hi;a+=step){
+    ctx.fillText(a,x0-8,y(a)+4);ctx.strokeStyle=a?"#dfe7e7":"#adbec3";
+    ctx.beginPath();ctx.moveTo(x0,y(a));ctx.lineTo(x1,y(a));ctx.stroke();
+  }
+  ctx.textAlign="left";ctx.fillText("cm",2,12);ctx.textAlign="center";
+  var ticks=w<480?3:6;
+  for(var i=0;i<=ticks;i++){
+    var t=duration*i/ticks;
+    ctx.fillText(number(t,duration<6?1:0," s"),x(t),h-6);
+  }
+  var prior=-1;
+  traceSamples.forEach(function(s){
+    if(prior!==s.k){
+      if(prior>=0)ctx.stroke();
+      if(prior>=0){
+        ctx.lineWidth=1;ctx.strokeStyle="#b7c6c9";ctx.beginPath();
+        ctx.moveTo(x(s.t),y0);ctx.lineTo(x(s.t),y1);ctx.stroke();
+      }
+      ctx.beginPath();ctx.strokeStyle=current.legs[s.k].passed?"#126f5d":colors.failed;
+      ctx.lineWidth=2.25;ctx.lineJoin="round";ctx.moveTo(x(s.t),y(z(s)));
+    }else ctx.lineTo(x(s.t),y(z(s)));
+    prior=s.k;
+  });
+  ctx.stroke();
+  var message="在曲线上移动指针，或用左右方向键查看地图上的对应位置。";
+  if(cursor>=0){
+    var s=traceSamples[cursor],u=x(s.t),v=y(z(s));
+    ctx.lineWidth=1;ctx.strokeStyle="#253f54";
+    ctx.beginPath();ctx.moveTo(u,y0);ctx.lineTo(u,y1);ctx.stroke();
+    ctx.fillStyle="#253f54";ctx.beginPath();ctx.arc(u,v,4,0,Math.PI*2);ctx.fill();
+    message="第 "+(s.k+1)+" 段　"+current.legs[s.k].name+"　段内 "+number(s.p[2]-s.begin,2," s")+
+      "　相对高度 "+number(z(s),1," cm")+"　位置 ("+number(s.p[0],2)+", "+number(s.p[1],2)+") m";
+  }
+  el("heightDetail").textContent=message;
+  c.setAttribute("aria-valuetext",message);
+  c.setAttribute("aria-valuenow",String(Math.max(cursor,0)));
+}
+function chooseTime(event){
+  if(!traceSamples.length)return;
+  var box=el("profile").getBoundingClientRect();
+  var target=duration*(event.clientX-box.left-40)/(box.width-64);
+  var first=0,last=traceSamples.length-1;
+  while(first<last){
+    var mid=(first+last)>>1;
+    if(traceSamples[mid].t<target)first=mid+1;else last=mid;
+  }
+  if(first>0&&target-traceSamples[first-1].t<traceSamples[first].t-target)first--;
+  if(first!==cursor){cursor=first;draw()}
+}
+el("profile").onmousemove=chooseTime;
+el("profile").onclick=chooseTime;
+el("profile").onkeydown=function(e){
+  var last=traceSamples.length-1;
+  if(e.key==="ArrowRight"||e.keyCode===39)cursor=Math.min(last,cursor+1);
+  else if(e.key==="ArrowLeft"||e.keyCode===37)cursor=Math.max(0,cursor-1);
+  else if(e.key==="Home")cursor=0;
+  else if(e.key==="End")cursor=last;
+  else return;
+  e.preventDefault();draw();
+};
+function draw(){
+  var c=el("arena"),ctx=c.getContext("2d"),m=data.maps[current.map_hash];
+  var b=m||{width:30,height:16,origin:[-15,-6]};
+  var w=c.clientWidth||600,h=Math.round(w*b.height/b.width),ratio=window.devicePixelRatio||1;
+  c.width=w*ratio;c.height=h*ratio;c.style.height=h+"px";ctx.scale(ratio,ratio);
+  var xmin=Infinity,ymin=Infinity,xmax=-Infinity,ymax=-Infinity;
+  function include(p){
+    xmin=Math.min(xmin,p[0]);xmax=Math.max(xmax,p[0]);ymin=Math.min(ymin,p[1]);ymax=Math.max(ymax,p[1]);
+  }
+  current.legs.forEach(function(l,i){
+    if(leg>=0&&leg!==i)return;
+    l.track.forEach(function(line){line.forEach(include)});
+    if(l.target)include(l.target);
+  });
+  if(leg<0||current.legs.length===1)current.vehicles.forEach(function(line){line.forEach(include)});
+  var scale=1,left=b.origin[0],bottom=b.origin[1];
+  if(isFinite(xmin)){
+    scale=Math.min(4,b.width/(xmax-xmin+2),b.height/(ymax-ymin+2));
+    scale=Math.max(1,scale);
+    left=Math.max(left,Math.min(left+b.width*(1-1/scale),.5*(xmin+xmax-b.width/scale)));
+    bottom=Math.max(bottom,Math.min(bottom+b.height*(1-1/scale),.5*(ymin+ymax-b.height/scale)));
+  }
+  function xy(p){return [(p[0]-left)*w*scale/b.width,h-(p[1]-bottom)*h*scale/b.height]}
+  ctx.fillStyle="#f2f6f4";ctx.fillRect(0,0,w,h);
+  if(m && image && image.complete && image.naturalWidth){
+    var origin=xy(m.origin);
+    ctx.drawImage(image,origin[0],origin[1]-h*scale,w*scale,h*scale);
+  }
+  var radius=w<450?3:4;
+  function line(points,color,weight){
+    ctx.strokeStyle=color;ctx.lineWidth=weight;ctx.lineJoin="round";ctx.lineCap="round";ctx.beginPath();
+    points.forEach(function(p,i){var q=xy(p);if(i)ctx.lineTo(q[0],q[1]);else ctx.moveTo(q[0],q[1])});
+    ctx.stroke();
+  }
+  function dot(p,color,ring){
+    if(!p)return;
+    var q=xy(p);ctx.beginPath();ctx.arc(q[0],q[1],radius,0,Math.PI*2);
+    ctx.fillStyle=ring?"#ffffff":color;ctx.fill();ctx.strokeStyle=ring?color:"#fff";ctx.lineWidth=1.8;ctx.stroke();
+  }
+  current.legs.forEach(function(l,i){
+    ctx.globalAlpha=leg<0||leg===i ? .94 : .20;
+    var color=l.passed?colors.line:colors.failed;
+    l.track.forEach(function(path){line(path,color,w<450?1.6:2.5)});
+  });
+  ctx.globalAlpha=1;
+  if(ctx.setLineDash)ctx.setLineDash([4,4]);
+  if(leg<0||current.legs.length===1)current.vehicles.forEach(function(v){line(v,colors.car,2)});
+  if(ctx.setLineDash)ctx.setLineDash([]);
+  current.legs.forEach(function(l,i){
+    if(leg>=0 && leg!==i)return;
+    if(l.track.length && (leg===i||i===0))dot(l.track[0][0],colors.start,false);
+    if(!l.passed && l.track.length){var a=l.track[l.track.length-1];dot(a[a.length-1],colors.failed,false)}
+    dot(l.target,l.status==="NOT_RUN"?"#7f8e94":l.passed?colors.target:colors.failed,true);
+  });
+  profile();
+  if(cursor>=0)dot(traceSamples[cursor].p,"#253f54",false);
+  var metres=scale>2?1:2,bar=metres*w*scale/b.width;
+  ctx.fillStyle="rgba(255,255,255,.91)";ctx.fillRect(7,h-25,bar+43,19);
+  line([[left+12*b.width/(w*scale),bottom+15*b.height/(h*scale)],
+        [left+12*b.width/(w*scale)+metres,bottom+15*b.height/(h*scale)]],"#172f41",2);
+  ctx.font="12px sans-serif";ctx.fillStyle="#172f41";ctx.fillText(metres+" m",18+bar,h-11);
+  c.setAttribute("aria-label",name(current)+"，"+(leg<0?"全部路段":current.legs[leg].name)+"，独立评分轨迹");
+}
+function part(l,p){return p[2].reduce(function(a,k){return a+(l.seconds["time_"+k+"_s"]||0)},0)}
+function selectLeg(index){
+  leg=index;el("legSelect").value=String(leg);
+  var a=current.legs[leg],out=el("readout"),t=el("timing");
+  out.textContent=a?[a.status, "行程 "+number(a.path_m,2," m"),"终点误差 "+number(a.endpoint_m*100,2," cm"),
+    "在线定位误差 "+number(a.rmse,2," cm"),"停车峰值 "+number(a.stop_peak_mps,3," m/s"),a.reason].filter(Boolean).join("　"):
+    ["仿真时间 "+number(current.seconds,2," s"),"总行程 "+number(current.path_m,2," m"),
+     "终点最大误差 "+number(current.max_endpoint_m*100,2," cm"),"车间最小间距 "+number(current.min_gap_m*100,1," cm")].join("　");
+  var r=current,m=data.maps[current.map_hash];
+  var items=[["行驶",colors.line],["起点",colors.start],["目标圈",colors.target]];
+  if(r.vehicles.length&&(leg<0||r.legs.length===1))items.push(["测试车",colors.car]);
+  if(leg<0?r.passed!==r.requested:!a.passed)items.push(["失败路段",colors.failed]);
+  if(m)items.push(["障碍或禁行","#465660"],["坡面","#cae2d9"],["低净空","#f5ca7c"]);
+  legend("mapLegend",items);
+  var rows=a?[a]:current.legs;
+  t.textContent=phase.map(function(p){
+    var s=rows.reduce(function(k,l){return k+part(l,p)},0);return s>.0001?p[0]+" "+number(s,2," s"):"";
+  }).filter(Boolean).join("　");
+  var buttons=el("bars").children;
+  for(var i=0;i<buttons.length;i++)buttons[i].setAttribute("aria-pressed",String(leg===i));
+  prepareProfile();draw();
+}
+function change(){
+  var r=current=runs[Number(el("choose").value)||0],m=data.maps[r.map_hash];
+  el("context").textContent=r.sim+"　·　"+(r.map_name||r.map||"—")+"　·　代码 "+short(r.code)+"　·　"+(r.search_backend||"—");
+  el("condition").textContent=(m?"底图为本次导航先验":"未找到相同摘要的底图，仅显示轨迹")+"　·　"+r.run;
+  var v=el("verdict");
+  v.textContent=r.full_verified===undefined?"完整复核缺失":r.full_verified?"完整复核通过":"完整复核未通过";
+  v.className=r.full_verified===undefined?"":r.full_verified?"good":"bad";
+  clear("overview");
+  metric("到达并停稳",r.passed+" / "+r.requested);
+  metric("在线平面 RMSE",number(r.live_xy_rmse_cm,2," cm"));
+  metric("在线数据覆盖",number(r.live_rate*100,1,"%"));
+  metric("通道复核",r.gates?r.corridor_confirmed+" / "+r.gates:"无过洞");
+  metric("车体最小净距",number(r.body_min_m*1000,1," mm"));
+  var a=clear("legSelect"),b=clear("bars");option(a,-1,"全部路段");
+  var scale=Math.max.apply(null,[25].concat(r.legs.map(function(l){return l.sim_s||0})));
+  el("scale").textContent="各行满宽 "+number(scale,1," s")+"　·　不含段后观察";
+  legend("timeLegend",phase.filter(function(p){return r.legs.some(function(l){return part(l,p)>0})}));
+  r.legs.forEach(function(l,i){
+    var text=(i+1)+"　"+l.name;
+    option(a,i,text);
+    var button=add(b,"button","","leg"+(l.passed?"":" failed"));
+    button.type="button";button.onclick=function(){selectLeg(leg===i?-1:i)};
+    add(button,"b",text);
+    var strip=add(button,"span","","strip");
+    phase.forEach(function(p){
+      var s=part(l,p);if(!s)return;
+      var band=add(strip,"span","");band.style.width=(100*s/scale)+"%";band.style.backgroundColor=p[1];
+    });
+    var result=l.passed?"":l.status==="TIMEOUT"?"超时 ":l.status==="NOT_RUN"?"未运行":"未通过 ";
+    add(button,"span",result+(l.status==="NOT_RUN"?"":number(l.sim_s,2," s")),"value");
+  });
+  var e=clear("evidence");
+  function row(parts){add(e,"p",parts.filter(Boolean).join("　·　"))}
+  row(["动作协议 "+flag(r.route_stopped),"启动静止 "+flag(r.startup_stationary),
+       "几何 "+flag(r.cad_passed),"编码器 "+flag(r.encoder_passed),"退出 "+flag(r.clean_exit)]);
+  row(["初始平面误差 "+number(r.initial_xy_m*100,2," cm"),"回溯平面 RMSE "+number(r.xy_rmse_cm,2," cm"),
+       "航向 RMSE "+number(r.yaw_rmse_deg,3,"°"),"高度 RMSE "+number(r.z_rmse_cm,2," cm")]);
+  row(["导航 CPU "+number(r.cpu_s_per_sim_s,3," s / 仿真秒"),"驻留内存峰值 "+number(r.peak_mib,0," MiB"),
+       "扫描处理 P95 "+number(r.scan_p95_ms,2," ms")]);
+  if(r.gates)row(["洞顶最小净距 "+number(r.roof_min_m*1000,2," mm"),"侧墙最小净距 "+number(r.side_min_m*1000,2," mm"),
+    "编码器越限采样 "+number(r.encoder_excursions,0)]);
+  if(r.passages.length){
+    var peak=r.passages.reduce(function(prev,p){
+      if(p.encoder_peak_yaw_rad===undefined)return prev;
+      return !prev || p.encoder_peak_yaw_rad>prev.encoder_peak_yaw_rad?p:prev;
+    },null);
+    if(peak && peak.encoder_peak_yaw_rad!==undefined)row([
+      "折叠偏航峰值 "+number(peak.encoder_peak_yaw_rad*1000,2," mrad"),
+      "限值 25 mrad",peak.name+" / "+peak.gate+" 号洞",
+      peak.encoder_peak_yaw_time_s!==undefined?"仿真时刻 "+number(peak.encoder_peak_yaw_time_s,3," s"):null]);
+    r.passages.forEach(function(p){
+      if(p.encoder_excursions>0)add(e,"p",[
+        p.name+" / "+p.gate+" 号洞",
+        number(p.encoder_violation_groups,0," 组连续越限采样"),
+        "偏航 "+number(p.encoder_yaw_violations,0," 帧"),
+        "横滚 "+number(p.encoder_roll_violations,0," 帧")].join("　·　"),"failed");
+    });
+  }
+  if(r.actor)row(["避障 "+flag(r.avoidance_passed),"轮廓重叠样本 "+number(r.overlap_samples,0)]);
+  if(r.dropout)row(["断流 "+flag(r.drop_ok),"撤销指令 "+number(r.held_after_s*1000,0," ms"),
+    "制动位移 "+number(r.brake_peak_displacement_m*100,1," cm"),"恢复 "+number(r.recovery_s,3," s")]);
+  if(r.cancel_phase)row(["中断与续行 "+flag(r.interruption_passed)]);
+  if(r.boot_shadow)row(["启动遮挡 "+flag(r.boot_shadow_passed)]);
+  if(r.hold_seconds)row(["额外驻车 "+number(r.hold_seconds,1," s"),flag(r.hold_passed)]);
+  if(r.failure)add(e,"p",String(r.failure),"failed");
+  var g=clear("gates");
+  if(r.passages.length){
+    var table=add(g,"table",""),head=add(add(table,"thead",""),"tr",""),body=add(table,"tbody","");
+    ["路段","洞号","中心偏差峰值","航向偏差峰值","联锁"].forEach(function(x){add(head,"th",x)});
+    r.passages.forEach(function(p){
+      var tr=add(body,"tr","");
+      [p.name,p.gate,number(p.wall_peak_error_m*1000,1," mm"),number(p.wall_heading_deg,2,"°"),
+       flag(p.corridor_confirmed===true?p.encoder_verified:p.corridor_confirmed)].forEach(function(x){add(tr,"td",x)});
+    });
+  }
+  var meta=clear("meta");
+  [["仿真",r.revision],["仿真资源",r.sim_digest],["地图",r.map_hash],["节点",r.code],["配置",r.config],
+   ["评测协议",r.protocol],["试验记录",r.source_sha256]].forEach(function(pair){
+     var para=add(meta,"p",pair[0]+"　");add(para,"code",pair[1]||"—");
+  });
+  image=null;
+  if(m){image=new Image();image.onload=draw;image.src="data:image/png;base64,"+m.png}
+  selectLeg(-1);
+}
+el("choose").onchange=change;
+el("legSelect").onchange=function(){selectLeg(Number(this.value))};
+window.addEventListener("resize",draw);
+function locate(){
+  var view=location.hash.slice(1).split("/");
+  if(view[0]){
+    for(var i=0;i<runs.length;i++){
+      if(runs[i].run.slice(-7)!==view.slice(0,2).join("/"))continue;
+      el("choose").value=String(i);change();
+      var index=Number(view[2])-1;
+      if(index>=0&&index<current.legs.length&&Math.floor(index)===index)selectLeg(index);
+      return;
+    }
+  }
+  change();
+}
+window.addEventListener("hashchange",locate);
+locate();
+})();
+</script></body></html>

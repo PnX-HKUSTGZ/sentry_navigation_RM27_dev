@@ -1,0 +1,11 @@
+trial,profile,resolved,passed,nav_succeeded
+20261226-233644/01-minco_gt,minco_gt,1,0,0
+20261226-233644/02-legacy_gt,legacy_gt,2,1,1
+20261226-233644/03-minco_loop,minco_loop,4,2,4
+20261226-233644/04-minco_prior,minco_prior,4,2,4
+20261226-234127/01-minco_gt_pcd,minco_gt_pcd,4,2,4
+20261226-234127/02-minco_prior,minco_prior,4,3,4
+20261226-234127/03-minco_loop,minco_loop,4,2,4
+20261226-234127/04-legacy_gt,legacy_gt,2,1,1
+20261226-234127/05-minco_gt,minco_gt,1,0,0
+20261226-234127/06-minco_gt_pcd,minco_gt_pcd,4,2,4
