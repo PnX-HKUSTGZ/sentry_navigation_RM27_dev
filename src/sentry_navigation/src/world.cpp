@@ -93,7 +93,22 @@ void World::measurePassages(){
         // the terrain still contains both continuous edges and the
         // opposite rail has independent 3D returns throughout the gap.
         const auto supported=[&](double a,double b){
-          if(b-a>.40 || opposite.empty()) return false;
+          if(opposite.empty()) return false;
+          // These are plane centres, not the edges of their occupied
+          // cells. Count up to half a cell at each end when *both*
+          // fragments have depth. A lone return at the far end cannot
+          // extend the lane. Still check the entire interval below.
+          constexpr double max_hole=.40;
+          if(b-a>max_hole){
+            const double cell_span=std::min(res,.05);
+            if(b-a>max_hole+cell_span) return false;
+            const auto witness=[&](double lo,double hi){
+              const auto it=std::lower_bound(rail.begin(),rail.end(),lo);
+              return it!=rail.end() && *it<=hi;
+            };
+            if(!witness(a-.12,a-.5*cell_span) ||
+               !witness(b+.5*cell_span,b+.12)) return false;
+          }
           const V2 lateral=normal(gate.axis);
           for(double s=a+.25*res;s<b;s+=.5*res){
             const auto other=std::lower_bound(opposite.begin(),opposite.end(),s-.12);

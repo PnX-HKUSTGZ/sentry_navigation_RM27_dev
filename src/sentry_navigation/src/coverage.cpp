@@ -195,8 +195,8 @@ struct Maneuvers {
   }
 };
 
-Json nearWalls(const World& map,int repeats){
-  Planner planner(map,{});
+Json nearWalls(const World& map,int repeats,const PlannerConfig& cfg){
+  Planner planner(map,cfg);
   const Components total(map,planner,true);
   std::vector<bool> main(map.w*map.h);
   for(int i:total.largest) main[i]=true;
@@ -301,8 +301,8 @@ Trip travel(Planner& planner,const V2& start,const V2& goal,const PlannerConfig&
 // Read paired, reproducible requests from stdin. Both planners use the
 // same map, geometry, speed limits, smoothing and protected connections.
 // Only the extra cost of graded cells/links is disabled in the control.
-int profiles(const World& map){
-  PlannerConfig standard,control;
+int profiles(const World& map,const PlannerConfig& standard){
+  auto control=standard;
   control.prefer_level=false;
   Planner planner(map,standard),baseline(map,control);
   const Components level(map,planner,true,true);
@@ -332,8 +332,8 @@ int profiles(const World& map){
   return std::cin.eof()?0:2;
 }
 
-Json assess(const World& map,int trials,bool continuous,double budget){
-  PlannerConfig cfg,shortest;shortest.shortest=true;
+Json assess(const World& map,int trials,bool continuous,double budget,const PlannerConfig& cfg){
+  auto shortest=cfg;shortest.shortest=true;
   Planner planner(map,cfg),distance(map,shortest);
   const Components walking(map,planner,false),total(map,planner,true);
   if(total.largest.empty()) throw std::runtime_error("no reachable positions");
@@ -449,22 +449,48 @@ Json assess(const World& map,int trials,bool continuous,double budget){
   return result;
 }
 }
-int main(int argc,char** argv){
+int main(int argc,char** argv) try {
+  const auto usage=[](std::ostream& out){
+    out<<"sentry_coverage MAP [COUNT [--continuous | --near-walls]] [--drive-estimate-ms N] [--protocol FILE]\n"
+          "sentry_coverage MAP --profiles [--drive-estimate-ms N] [--protocol FILE] < queries.txt\n";
+  };
+  if(argc>1 && (std::string(argv[1])=="--help" || std::string(argv[1])=="-h")){
+    usage(std::cout);
+    return 0;
+  }
   double budget=0.;
-  if(argc>=4 && std::string(argv[argc-2])=="--protocol"){
+  if(argc>=3 && std::string(argv[argc-2])=="--protocol"){
     std::ifstream input(argv[argc-1]);
+    if(!input) throw std::runtime_error("cannot open evaluation protocol");
     budget=Json::parse(input).at("leg_sim_s").get<double>();
     if(!(std::isfinite(budget) && budget>0.)) return 2;
     argc-=2;
   }
-  if(argc==3 && std::string(argv[2])=="--profiles") return profiles(sentry::World(argv[1]));
+  sentry::PlannerConfig cfg;
+  int estimate=0;
+  if(argc>=4 && std::string(argv[argc-2])=="--drive-estimate-ms"){
+    size_t n=0;
+    estimate=std::stoi(argv[argc-1],&n);
+    if(argv[argc-1][n]!='\0' || estimate<0 || estimate>40){usage(std::cerr);return 2;}
+    cfg.drive_delay=estimate*.001;
+    argc-=2;
+  }
+  if(argc<2 || argc>4){usage(std::cerr);return 2;}
+  if(!std::filesystem::is_regular_file(sentry::Path(argv[1])/"terrain.json"))
+    throw std::runtime_error("expected a map folder containing terrain.json");
+  if(argc==3 && std::string(argv[2])=="--profiles") return profiles(sentry::World(argv[1]),cfg);
   const bool continuous=argc==4 && std::string(argv[3])=="--continuous";
   const bool walls=argc==4 && std::string(argv[3])=="--near-walls";
-  if(argc<2 || argc>4 || (argc==4 && !continuous && !walls))return 2;
-  const int trials=argc>2?std::stoi(argv[2]):100;
-  if(trials<=0)return 2;
+  if(argc==4 && !continuous && !walls){usage(std::cerr);return 2;}
+  size_t consumed=0;
+  const int trials=argc>2?std::stoi(argv[2],&consumed):100;
+  if(trials<=0 || (argc>2 && argv[2][consumed]!='\0')){usage(std::cerr);return 2;}
   const sentry::World map(argv[1]);
-  const auto result=walls?nearWalls(map,trials):assess(map,trials,continuous,budget);
+  auto result=walls?nearWalls(map,trials,cfg):assess(map,trials,continuous,budget,cfg);
+  result["drive_estimate_ms"]=estimate;
   std::cout<<result.dump(2)<<"\n";
   return result["attempts"]>0 && result["attempts"]==result["success"]?0:1;
+} catch(const std::exception& error){
+  std::cerr<<"sentry_coverage failed. "<<error.what()<<'\n';
+  return 2;
 }

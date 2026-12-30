@@ -43,6 +43,11 @@ struct SearchResult {
     return !symmetric && !underconstrained && best.valid() && best.inliers>.55 && best.quality>.45 &&
            (best.quality>alternative+separation || distinct_faces);
   }
+  // Only a scheduling hint. Never accept a pose by repeatedly seeing a tie.
+  bool closeRivals() const {
+    return !symmetric && !underconstrained && best.valid() && best.quality>.8 &&
+           alternative>.8 && !confident();
+  }
 };
 struct HorizontalSupport {
   double observations=0.,axis_shift=0.;
@@ -60,15 +65,22 @@ struct HeadingWindow {
 struct Reach {
   double radius=2.;
   bool reject_twin=false;
-  static Reach afterLoss(double elapsed) {
-    return {.14+3.65*elapsed,true};
+  bool sections=false;
+  V2 last_checked=V2::Zero();
+  double last_radius=-1.;
+  static Reach afterLoss(double elapsed,bool sections=false) {
+    return {.14+3.65*elapsed,true,sections};
+  }
+  bool possibleFromCheck(const V2& position) const {
+    return last_radius<0. || (last_checked-position).norm()<=last_radius;
   }
   bool admitsTwin(const V2& centre,const Pose& origin,const Pose& candidate,
                   const HeadingWindow& cone) const {
     const V2 alternative=2.*centre-candidate.xy();
     // Include the registration error and uncertainty in the drawing's
     // symmetry centre. Never use the unequal survey densities as a cue.
-    return reject_twin && (origin.xy()-alternative).norm()<=radius+.22 &&
+    return reject_twin && possibleFromCheck(alternative) &&
+           (origin.xy()-alternative).norm()<=radius+.22 &&
            std::abs(wrap(candidate.heading()+kPi-cone.yaw))<=cone.tolerance+.08;
   }
 };
@@ -80,6 +92,7 @@ class TravelBounds {
  public:
   void prepare(const World& w,const V2& origin);
   double lower(const World& w,const V2& position) const;
+  double sectionLower(const World& w,const V2& start,const V2& end,double budget) const;
  private:
   int start_=-1;
   std::vector<int> steps_;
@@ -89,7 +102,9 @@ class Localizer {
   explicit Localizer(const World& world,bool warm_cuda=false):world_(world){
     // The driver and PTX loader can take longer than one sensor period.
     // Initialize before subscribing, while the simulator is booting.
-    if(warm_cuda) gpu_=std::make_unique<Correlation>(true);
+    // Survey corrections change traversability, never the fixed
+    // registration volume. Upload it once while waiting for sensors.
+    if(warm_cuda) gpu_=std::make_unique<Correlation>(true,&world_.volume);
   }
   std::string backend() const {return gpu_?gpu_->backend:"cpu";}
   std::string fallback() const {return gpu_?gpu_->reason:"";}
@@ -103,7 +118,8 @@ class Localizer {
   // permits a later full-field search with a bounded heading window.
   SearchResult acquire(const Cloud& raw,double joint,const Q& level,bool cuda,int side,
                        const std::optional<Pose>& previous={},
-                       const std::optional<HeadingWindow>& heading={}, Reach reach={}) const;
+                       const std::optional<HeadingWindow>& heading={}, Reach reach={},
+                       bool audit_scores=false) const;
   V2 fieldCentre() const {return world_.origin+.5*world_.res*V2(world_.w,world_.h);}
  private:
   HorizontalSupport horizontalSupport(const Cloud& scan,const Pose& pose,

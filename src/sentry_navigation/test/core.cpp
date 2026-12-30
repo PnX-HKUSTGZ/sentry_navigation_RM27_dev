@@ -1,4 +1,6 @@
 #include "sentry/navigator.hpp"
+#include "sentry/arrival_drift.hpp"
+#include "sentry/crossing_exit.hpp"
 #include "sentry/survey.hpp"
 #include "sentry/online_map.hpp"
 #include <gtest/gtest.h>
@@ -32,6 +34,1122 @@ Motion stationary(V2 xy,double yaw_value=0,double joint=0){
   m.base={{xy.x(),xy.y(),kAxle},rz(yaw_value)};
   m.sensor=m.base*mount(joint);
   return m;
+}
+TEST(CrossingExit, ClearOnlyAnObservedCommittedCrossingWithRoomToStop){
+  auto w=hall();
+  const auto open=[](const V2&){return true;};
+  const V2 p(0.,.60),v(-.48,-2.81),goal(-2.,-1.68);
+  Planner planner(w,{});
+  Track car{1,22,{-1.49,.01},{.32,-.04},.47,2.,.1};
+  const auto run=[&](Track o,V2 speed,double now){
+    return CrossingExit::choose(w,planner,p,speed,speed,goal,o,now,.027,2.95,open);
+  };
+  auto exit=run(car,v,2.05);
+  ASSERT_TRUE(exit);
+  EXPECT_LT(exit->y(),-2.4);
+  EXPECT_GT(exit->x(),0.);
+  EXPECT_LE(exit->norm(),v.norm()+1.e-8);
+  EXPECT_FALSE(run(car,V2::Zero(),2.05));
+  EXPECT_FALSE(run(car,.54*v,2.05));
+  EXPECT_FALSE(run(car,-v,2.05));
+  EXPECT_FALSE(run(car,v,2.22));
+  auto other=car;other.p.x()=-.82;
+  EXPECT_FALSE(run(other,v,2.05));
+  other=car;other.v=-car.v;
+  EXPECT_FALSE(run(other,v,2.05));
+  other=car;other.unseen=true;
+  EXPECT_FALSE(run(other,v,2.05));
+  other=car;other.quiet=5;
+  EXPECT_FALSE(run(other,v,2.05));
+  EXPECT_FALSE(CrossingExit::choose(w,planner,p,v,v,goal,car,2.05,.027,2.95,
+                                   [](const V2&){return false;}));
+  for(int i=0;i<w.w*w.h;++i) if(w.center(i).y()<-.70) w.terrain[i].blocked=1.;
+  w.distances();
+  Planner rail(w,{});
+  EXPECT_FALSE(CrossingExit::choose(w,rail,p,v,v,goal,car,2.05,.027,2.95,open));
+}
+
+TEST(ArrivalDrift, ShiftOnlyTheBrakingRequestAgainstARecentSmallLoad){
+  for(int k:{0,1}) for(int sign:{-1,1}){
+    const V2 u=sign*V2::Unit(k);
+    const V2 v=.025*u;
+    auto sample=[&](double residual,double age,const V2& error){
+      return ArrivalDrift::pick(error,v,V2::Zero(),V2::Zero(),residual*u,age,.015);
+    };
+    auto near=sample(.078,.22,V2::Zero());
+    ASSERT_TRUE(near);
+    EXPECT_TRUE(near->hold);
+    EXPECT_GT(near->coast.dot(u),.026);
+    EXPECT_LT(near->request.dot(u),-.1);
+    EXPECT_LE(near->aim.norm(),.01801);
+    EXPECT_LE(near->request.norm(),.26001);
+    const auto ready=sample(.078,.36,.019*u);
+    ASSERT_TRUE(ready);
+    EXPECT_FALSE(ready->hold);
+    EXPECT_FALSE(sample(.012,.4,V2::Zero()));
+    EXPECT_FALSE(sample(.16,.4,V2::Zero()));
+    EXPECT_FALSE(sample(.08,.09,V2::Zero()));
+    EXPECT_FALSE(sample(.08,.83,V2::Zero()));
+    EXPECT_FALSE(sample(.08,.30,.18*u));
+  }
+}
+
+TEST(RecentLane, OldPositionsCanVetoOnlyAnInwardStepBeforeEntry){
+  for(int k:{0,1}) for(int sign:{-1,1}){
+    const V2 axis=sign*V2::Unit(k),toward=V2::Unit(1-k);
+    RecentLane lane;
+    Track car{9,18,V2::Zero(),.80*axis,.46,2.,1.};
+    const V2 p=-1.21*toward;
+    for(int i=0;i<=8;++i){
+      car.stamp=car.moving_stamp=2.+.10*i;car.p=.08*i*axis;
+      for(int j=0;j<6;++j) lane.observe(car,car.stamp+.02*j);
+    }
+    const auto check=[&](const V2& q,const V2& u,double t=2.86){
+      return lane.entering(car,q,.52*toward,u,t,.016);
+    };
+    EXPECT_TRUE(check(p,1.1*toward));
+    EXPECT_FALSE(check(p,-toward));
+    EXPECT_FALSE(check(p,.14*toward));
+    EXPECT_FALSE(check(.65*p,toward));
+    EXPECT_FALSE(check(p,toward,3.6));
+    ++car.id;EXPECT_FALSE(check(p,toward));--car.id;
+    car.stamp=4.95;EXPECT_FALSE(check(p,toward,5.0));
+  }
+}
+
+TEST(TrafficView, AStoppedCarCanRestartOutsideTheLowSector){
+  auto m=stationary({0.,0.},-kPi/2);
+  m.velocity={2.8,0.,0.};
+  Track car{8,11,{2.14,1.04},{0.,0.},.46,4.,3.};
+  car.quiet=4;
+  const V2 fast(2.95,0.);
+  EXPECT_TRUE(TrafficView::closingBlind(m,car,fast,4.5,.02));
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,fast,4.1,.02));
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,-fast,4.5,.02));
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,.25*fast,4.5,.02));
+  auto aim=TrafficView::rate(m,fast,{car},4.15);
+  ASSERT_TRUE(aim);
+  EXPECT_GT(*aim,0.);
+  EXPECT_FALSE(TrafficView::rate(m,-fast,{car},4.15));
+  car.unseen=true;
+  EXPECT_FALSE(TrafficView::rate(m,fast,{car},4.5));
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,fast,4.5,.02));
+  car.unseen=false;
+  car.id=-1;
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,fast,4.5,.02));
+  EXPECT_FALSE(TrafficView::rate(m,fast,{car},4.5));
+}
+
+TEST(TrafficView, SeeARecedingCarBeforeItBrakesOrCrossesBehindTheNextTurn){
+  for(double sign:{-1.,1.}){
+    Motion m=stationary(V2::Zero(),-kPi/2);
+    m.velocity={2.65,0.,0.};
+    Track car{1,10,{4.02,sign*1.06},{.86,sign*.40},.46,2.,1.};
+    const V2 u(2.90,0.);
+    const auto aim=TrafficView::rate(m,u,{car},2.06);
+    ASSERT_TRUE(aim);
+    EXPECT_GT(*aim*sign,.35);
+    car.p={-.60,sign*1.42};car.v.setZero();
+    const auto side=TrafficView::rate(m,u,{car},2.08);
+    ASSERT_TRUE(side);
+    EXPECT_GT(*side*sign,0.);
+    EXPECT_FALSE(TrafficView::rate(m,u,{car},2.65));
+    car.p.x()=-1.20;
+    EXPECT_FALSE(TrafficView::rate(m,u,{car},2.06));
+    car.p={4.02,sign*2.1};
+    EXPECT_FALSE(TrafficView::rate(m,u,{car},2.06));
+  }
+}
+
+TEST(TrafficView, AnExpiredBroadReturnCanStillVetoAnInwardStepDuringOneBlindArc){
+  Motion m=stationary(V2::Zero());
+  m.velocity={1.6,.4,0.};
+  Track car{2,10,{2.24,.20},{.6,0.},.46,2.,1.};
+  const V2 onward(2.,0.);
+  const auto stop=[&](double t){return TrafficView::closingBlind(m,car,onward,t,.01);};
+  EXPECT_TRUE(stop(2.50));
+  car.v.setZero();car.unseen=true;car.last_extent=.43;
+  EXPECT_FALSE(stop(2.65));
+  EXPECT_TRUE(stop(2.86));
+  EXPECT_FALSE(stop(3.50));
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,-onward,2.96,.01));
+  EXPECT_FALSE(TrafficView::rate(m,onward,{car},2.96));
+  car.last_extent=.20;EXPECT_FALSE(stop(2.96));
+  car.last_extent=.43;car.hits=3;EXPECT_FALSE(stop(2.96));
+  car.hits=8;car.p.y()=3.2;EXPECT_FALSE(stop(2.96));
+}
+
+TEST(TrafficView, CatchAnOccupiedApproachBeforeTheLowSectorTurnsPastIt){
+  auto m=stationary(V2::Zero(),2.98);
+  m.velocity={-1.84,-1.59,0.};
+  m.omega.z()=2.4;
+  const V2 travel(-1.98,-1.19);
+  Track car{1,6,{-4.03,-3.24},V2::Zero(),.42,3.,2.5};
+  auto rate=TrafficView::rate(m,travel,{car},3.03);
+  ASSERT_TRUE(rate);
+  EXPECT_LT(*rate,0.);
+  car.hits=4;
+  EXPECT_FALSE(TrafficView::rate(m,travel,{car},3.03));
+  car.hits=6;
+  EXPECT_FALSE(TrafficView::rate(m,normal(travel),{car},3.03));
+  m.velocity*=.55;
+  EXPECT_FALSE(TrafficView::rate(m,travel,{car},3.03));
+}
+
+TEST(TrafficView, BrakeBeforeTheBlindTurnConsumesTheLastFreeShoulder){
+  auto m=stationary(V2::Zero(),.32);
+  m.velocity={-2.4,-.4,0.};
+  m.omega.z()=-3.80;
+  const V2 step(-2.5,-.55);
+  Track car{1,11,{-1.55,-.98},{.68,.05},.45,7.,4.};
+  const auto aim=TrafficView::rate(m,step,{car},7.1);
+  ASSERT_TRUE(aim);
+  EXPECT_GT(*aim,0.);
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,step,7.12,.016));
+  EXPECT_TRUE(TrafficView::closingBlind(m,car,step,7.19,.016));
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,-step,7.19,.016));
+  m.velocity*=.40;
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,step,7.19,.016));
+}
+
+TEST(TrafficView, OnlyFarVehiclesAllowStopFeedbackAlongTheWholeChord){
+  const V2 p(0.,0.),end(1.,0.);
+  Track car{2,21,{4.60,.20},{-.65,0.},.46,2.,0.};
+  EXPECT_TRUE(StopLoad::distant(car,p,end,2.08));
+  EXPECT_FALSE(StopLoad::distant(car,p,end,2.32));
+  EXPECT_FALSE(StopLoad::distant(car,p,end,1.98));
+  EXPECT_FALSE(StopLoad::distant(car,p,2.*end,2.08));
+  car.inbound={-2.2,0.};
+  EXPECT_FALSE(StopLoad::distant(car,p,end,2.08));
+  car.inbound.setZero();car.p.x()=4.10;
+  EXPECT_TRUE(StopLoad::distant(car,p,p,2.08));
+  EXPECT_FALSE(StopLoad::distant(car,p,end,2.08));
+  EXPECT_FALSE(StopLoad::distant(car,end,p,2.08));
+  car.p={-4.6,-.2};car.unseen=true;
+  EXPECT_FALSE(StopLoad::distant(car,p,end,2.08));
+}
+
+TEST(TrafficView, DistantTrafficPreservesRampDampingWithoutDismissingNearMotion){
+  auto m=stationary({-4.69,-3.16});
+  m.velocity={0.,.66,0.};
+  const V2 cmd(0.,.78);
+  Track car{25,15,{-5.22,-.68},{.83,.01},.48,3.,1.};
+  EXPECT_TRUE(TrafficView::dampingClear(m,cmd,{car},3.03));
+  EXPECT_FALSE(TrafficView::dampingClear(m,cmd,{car},3.57));
+  EXPECT_FALSE(TrafficView::dampingClear(m,cmd,{car},2.99));
+  auto close=car;
+  close.p=m.base.xy()+V2(.5,-.10);
+  EXPECT_FALSE(TrafficView::dampingClear(m,cmd,{car,close},3.03));
+  car.v.y()=-2.35;
+  EXPECT_FALSE(TrafficView::dampingClear(m,cmd,{car},3.07));
+  car.v.setZero();car.unseen=true;
+  EXPECT_FALSE(TrafficView::dampingClear(m,cmd,{car},4.05));
+  // A coast into the lane or toward a stationary shadow must still
+  // inhibit damping. A remote patch behind both velocity vectors
+  // cannot give authority to translate or invalidate heading control.
+  EXPECT_FALSE(TrafficView::dampingClear(m,-cmd,{car},6.03));
+  m.velocity.y()*=-1.;
+  EXPECT_FALSE(TrafficView::dampingClear(m,cmd,{car},6.03));
+  EXPECT_TRUE(TrafficView::dampingClear(m,-cmd,{car},6.03));
+  EXPECT_FALSE(TrafficView::dampingClear(m,-cmd,{car,close},6.03));
+  auto near=car;near.p.y()=-1.55;
+  EXPECT_FALSE(TrafficView::dampingClear(m,-cmd,{near},6.03));
+  EXPECT_FALSE(TrafficView::dampingClear(m,-cmd,{car},7.30));
+  car.unseen=false;
+  EXPECT_FALSE(TrafficView::dampingClear(m,-cmd,{car},6.03));
+}
+
+TEST(TrafficView, ALastCornerCannotOpenTheRecentlyObservedMovingFootprint){
+  auto m=stationary({0.,0.},-kPi/2);
+  m.velocity={.62,-.41,0.};
+  const V2 command(2.06,-.87);
+  Track car{2,21,{1.18,.67},{-.08,.48},.270,8.57,6.};
+  car.moving_stamp=8.07;car.inbound={-.15,.88};
+  car.span_stamp=8.17;car.span_count=5;car.observed_span={.61,.49};
+  EXPECT_TRUE(TrafficView::closingBlind(m,car,command,8.96,.015));
+  EXPECT_TRUE(TrafficView::rate(m,command,{car},8.96));
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,-command,8.96,.015));
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,command,8.62,.015));
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,command,9.80,.015));
+  car.span_count=1;
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,command,8.96,.015));
+  car.span_count=5;car.moving_stamp=-1.;
+  EXPECT_FALSE(TrafficView::closingBlind(m,car,command,8.96,.015));
+  EXPECT_DOUBLE_EQ(car.radius,.270);
+  EXPECT_DOUBLE_EQ(car.stamp,8.57);
+}
+
+TEST(TrafficView, WatchTheThreatWhileMakingRoomToItsSide){
+  auto m=stationary({0.,0.},-kPi/2);
+  Track car{1,7,{1.32,.35},{.76,0.},.41,2.,1.};
+  EXPECT_TRUE(TrafficView::closingBlind(m,car,V2::UnitX(),2.5,.015));
+  EXPECT_FALSE(TrafficView::retreat(m,-V2::UnitY(),{car},2.05));
+  car.v.x()=-.76;
+  auto view=TrafficView::retreat(m,-V2::UnitY(),{car},2.05);
+  ASSERT_TRUE(view);
+  EXPECT_LT(*view,0.);
+  EXPECT_FALSE(TrafficView::retreat(m,-V2::UnitY(),{car},2.75));
+}
+
+TEST(TrafficView, ARecentlyStoppedCarCanReverseBeforeTheNextTwoScans){
+  auto m=stationary({0.,0.});
+  m.velocity={2.5,0.,0.};
+  for(bool field:{false,true}){
+    Tracker tracker;
+    for(int i=0;i<9;++i){
+      const double t=1.+.1*i;
+      std::vector<Track> sample{{0,1,{1.50,-.80-.08*std::min(6,i)},V2::Zero(),.44,t,t}};
+      tracker.match(sample,t,field);
+    }
+    ASSERT_EQ(tracker.tracks().size(),1u);
+    const auto& car=tracker.tracks().front();
+    EXPECT_TRUE(car.v.isZero());
+    EXPECT_EQ(field,car.moving_stamp>=0.);
+    EXPECT_EQ(field,TrafficView::reversal(m,car,{2.5,0.},1.86,.015));
+    EXPECT_FALSE(TrafficView::reversal(m,car,{-1.,0.},1.86,.015));
+    EXPECT_FALSE(TrafficView::reversal(m,car,{.15,0.},1.86,.015));
+    // A parked track remains live through a blind arc longer than a
+    // second. Reserve it until the track or its inbound memory expires.
+    EXPECT_EQ(field,TrafficView::reversal(m,car,{2.5,0.},3.1,.015));
+    EXPECT_FALSE(TrafficView::reversal(m,car,{2.5,0.},4.,.015));
+    EXPECT_FALSE(TrafficView::reversal(m,car,{-1.,0.},3.1,.015));
+  }
+}
+
+TEST(TrafficView, OnlyTwoAdvancesWithABroadTranslationRenewTheReturnLane){
+  for(bool field:{false,true}) for(bool expands:{false,true}) for(double sign:{-1.,1.}){
+    Tracker tracker;
+    auto sample=[&](double t,double x,double width,double extent){
+      std::vector<Track> scans{{0,1,{sign*x,0.},V2::Zero(),extent,t,t}};
+      auto& d=scans.front();
+      d.strip={d.p-V2(width,.25),d.p+V2(width,.25),80};
+      d.measured=d.box={d.strip.low,d.strip.high,1};
+      tracker.match(scans,t,field);
+    };
+    for(int i=0;i<=12;++i) sample(.1*i,.09*i,.30,.46);
+    const double old=tracker.tracks().front().moving_stamp;
+    ASSERT_EQ(field,old>=0.);
+    // First exposure sees only the top edge. The following two
+    // silhouettes grow. A fourth exposure can provide two actual edges.
+    sample(2.8,2.43,.10,.21);
+    sample(2.9,2.44,.23,.40);
+    sample(3.0,2.57,.30,.46);
+    ASSERT_EQ(tracker.tracks().size(),1u);
+    EXPECT_DOUBLE_EQ(tracker.tracks().front().moving_stamp,old);
+    sample(3.1,2.62,expands?.35:.30,.46);
+    const double stamp=field && !expands?3.1:old;
+    EXPECT_DOUBLE_EQ(tracker.tracks().front().moving_stamp,stamp);
+    // Subsequent stationary views neither create nor extend motion.
+    for(int i=1;i<=8;++i) sample(3.1+.1*i,2.62,expands?.35:.30,.46);
+    const auto& car=tracker.tracks().front();
+    EXPECT_DOUBLE_EQ(car.moving_stamp,stamp);
+    EXPECT_EQ(field && !expands,car.returnSweep(car.stamp).norm()>.4);
+    EXPECT_TRUE(car.returnSweep(5.30).isZero());
+  }
+}
+
+TEST(Planner, ReacquisitionDoesNotEraseOrIndefinitelyRefreshTheReturnLane){
+  auto w=hall();
+  PlannerConfig cfg;cfg.field_grade=true;
+  Planner field(w,cfg),usual(w,{});
+  for(double s:{-1.,1.}){
+    Track car{1,20,{s*.70,0.},V2::Zero(),.43,3.0,.5};
+    car.inbound={s*.78,0.};car.moving_stamp=1.73;
+    const V2 start(-s*2.5,1.4),inside(-s*.49,.54);
+    EXPECT_TRUE(usual.plan(start,inside,{car},3.1).valid());
+    EXPECT_EQ(field.plan(start,inside,{car},3.1).error,"GOAL_OCCUPIED");
+    EXPECT_TRUE(field.plan(inside,start,{car},3.1).valid());
+    EXPECT_EQ(field.plan(inside,car.p,{car},3.1).error,"GOAL_OCCUPIED");
+    car.stamp=4.;
+    EXPECT_TRUE(field.plan(start,inside,{car},4.).valid());
+    EXPECT_EQ(field.plan(start,car.p,{car},4.).error,"GOAL_OCCUPIED");
+    car.stamp=3.;
+    car.unseen=true;
+    EXPECT_TRUE(car.returnSweep(3.1).isZero());
+    car.unseen=false;
+    car.v=car.inbound;
+    EXPECT_TRUE(car.returnSweep(3.1).isZero());
+  }
+}
+
+TEST(Planner, FutureGoalMayOpenWhileTheReachableReverseLaneStillVetoesBraking){
+  const auto w=hall();
+  PlannerConfig cfg;cfg.field_grade=true;
+  Planner planner(w,cfg);
+  for(double s:{-1.,1.}){
+    const V2 far(-2.4,0.),near(-1.15,-.25*s),goal(0.,-.25*s);
+    Track car{1,35,{0.,.70*s},V2::Zero(),.45,4.8,1.};
+    car.quiet=5;car.inbound={0.,.70*s};car.moving_stamp=3.;
+    car.last_measurement=car.p;
+    car.box=car.measured={car.p-V2(.29,.26),car.p+V2(.29,.26),7};
+    car.edges={car.measured,car.measured,4.7,4.8};
+    ASSERT_TRUE(car.observedStop(4.85));
+    EXPECT_TRUE(planner.plan(far,goal,{car},4.85).valid());
+    EXPECT_EQ(planner.plan(near,goal,{car},4.85).error,"GOAL_OCCUPIED");
+    EXPECT_EQ(planner.plan(far,car.p,{car},4.85).error,"GOAL_OCCUPIED");
+    EXPECT_TRUE(TrafficView::reversal(stationary(near),car,{1.9,0.},4.85,.015));
+    EXPECT_FALSE(TrafficView::reversal(stationary(near),car,{-1.,0.},4.85,.015));
+    car.edges.older.observations=0;
+    EXPECT_EQ(planner.plan(far,goal,{car},4.85).error,"GOAL_OCCUPIED");
+    EXPECT_TRUE(planner.plan(far,goal,{car},5.16).valid());
+  }
+}
+
+TEST(TrafficView, StandOutsideEveryFutureExtentOfAnObservedReversal){
+  for(double sign:{-1.,1.}) for(double speed:{.48,.74,1.1}){
+    const V2 at(-.84,-1.78*sign),goal(.87,.0);
+    Track car{1,32,V2::Zero(),V2::Zero(),.46,4.82,1.};
+    car.quiet=5;car.inbound={0.,speed*sign};car.moving_stamp=3.;
+    car.box=car.measured={V2::Constant(-.27),V2::Constant(.27),8};
+    car.edges={car.measured,car.measured,4.72,4.82};
+    for(double t=4.82;t<5.15;t+=.02){
+      const double limit=car.remainingReturn(t);
+      ASSERT_GT(limit,.0);
+      for(double h=t;h<5.15;h+=.005)
+        EXPECT_LE(car.returnSweep(h).norm(),limit+1.e-9);
+    }
+    const auto step=CrossingWatch::pick(at,goal,{car},4.90);
+    ASSERT_TRUE(step);
+    EXPECT_GT(step->stop.x(),at.x()+.12);
+    EXPECT_GT(sign*(step->stop.y()-at.y()),.05);
+    for(int i=0;i<=20;++i){
+      const V2 p=at+.05*i*(step->stop-at);
+      for(double t=4.90;t<5.15;t+=.01){
+        const V2 end=car.p+car.returnSweep(t);
+        EXPECT_GE((p-end).norm(),kRadius+car.radius+.199);
+      }
+    }
+    car.edges.older.observations=0;
+    const auto old=CrossingWatch::pick(at,goal,{car},4.90);
+    ASSERT_TRUE(old);
+    EXPECT_TRUE(old->stop.isApprox(at));
+    EXPECT_EQ(car.remainingReturn(5.16),0.);
+  }
+}
+
+TEST(TrafficView, AStationaryEndOfTheLaneRequiresFreshUncroppedEvidence){
+  const V2 start(-1.9,0.),goal(1.,.3);
+  Track car{1,35,{0.,-.32},V2::Zero(),.46,4.2,1.};
+  car.quiet=5;car.inbound={0.,.70};car.moving_stamp=3.;
+  car.last_measurement=car.p;
+  car.box=car.measured={car.p-V2(.29,.26),car.p+V2(.29,.26),7};
+  car.edges={car.measured,car.measured,4.1,4.2};
+  const auto stays=[&](const Track& o,double t=4.29){
+    EXPECT_FALSE(o.observedStop(t));
+    EXPECT_GT(o.returnSweep(t).norm(),.5);
+    EXPECT_TRUE(CrossingWatch::pick(start,goal,{o},t));
+  };
+  ASSERT_TRUE(car.observedStop(4.29));
+  EXPECT_GT(car.returnSweep(4.29).norm(),.5);
+  EXPECT_TRUE(CrossingWatch::pick(start,goal,{car},4.29));
+  // Remain outside even the far corner of a delayed reversal. A
+  // clipped or stale exposure cannot advance the staging point.
+  for(double s:{-1.,1.}){
+    auto turn=car;
+    turn.inbound*=s;
+    const V2 q=turn.p+V2(-1.24,-1.80*s),finish=turn.p+V2(.87,0.);
+    const auto stage=CrossingWatch::pick(q,finish,{turn},4.29);
+    ASSERT_TRUE(stage);
+    EXPECT_GT(stage->stop.x(),q.x()+.10);
+    EXPECT_NEAR(stage->stop.y(),q.y(),1.e-7);
+    const V2 tail=turn.p-turn.inbound.normalized()*Track::max_return;
+    EXPECT_GE((stage->stop-tail).norm(),kRadius+turn.radius+.235);
+    auto blind=CrossingWatch::pick(q,finish,{turn},4.41);
+    ASSERT_TRUE(blind);
+    EXPECT_TRUE(blind->stop.isApprox(q));
+    EXPECT_FALSE(CrossingWatch::pick(q,finish,{turn},5.16));
+  }
+  stays(car,4.45);
+  auto c=car;c.brake_hint={0.,.24};stays(c);
+  c=car;c.moving_stamp=3.22;stays(c);
+  c=car;c.measured.observations=5;stays(c);
+  c=car;c.edges.previous.low.y()+=.07;stays(c);
+  c=car;c.edges.older.observations=0;stays(c);
+  c=car;c.edges.end-=.1;stays(c);
+  c=car;c.departing=1;stays(c);
+}
+
+TEST(CrossingQueue, DistantCarsCanStayInTheScanWithoutAbandoningTheLane){
+  const Track crossing{7,24,V2(0.,.86),V2(.7,0.),.46,2.,.1};
+  const V2 p(.38,1.12),end(-.94,-1.2);
+  for(int order:{0,1}){
+    std::vector<Track> tracks(2,crossing);
+    auto& other=tracks[1-order];
+    auto seen=[&](){return CrossingQueue::conflict(tracks,p,end,2.05);};
+    EXPECT_FALSE(seen());
+    other.id=12;other.p={-5.,-3.};
+    EXPECT_EQ(seen(),&tracks[order]);
+    other.v={2.85,1.4};
+    EXPECT_FALSE(seen());
+    other.v.setZero();other.stamp=1.12;
+    EXPECT_FALSE(seen());
+    other.stamp=2.;other.p=end+V2(0.,-3.25);
+    EXPECT_FALSE(seen());
+    other.p={4.2,0.};
+    EXPECT_EQ(seen(),&tracks[order]);
+    other.inbound.setConstant(NAN);
+    EXPECT_FALSE(seen());
+  }
+}
+
+TEST(CrossingQueue, ASoftDetourCannotReplaceTheObservedShoulder){
+  const auto w=hall();
+  PlannerConfig cfg;cfg.field_grade=true;
+  Planner field(w,cfg),plain(w,{});
+  Track car{1,18,V2::Zero(),V2(.62,0.),.47,2.,1.};
+  const V2 a(1.40,1.27),b(.38,1.27),goal(0.,-.91);
+  const auto leg=field.crossingStep(a,b,goal,{car},2.04);
+  ASSERT_TRUE(leg.valid());
+  EXPECT_TRUE(leg.yielding);
+  EXPECT_NEAR(leg.points.back().s,(b-a).norm(),.001);
+  EXPECT_FALSE(plain.crossingStep(a,b,goal,{car},2.04).valid());
+  EXPECT_FALSE(field.crossingStep(a,b,goal,{},2.04).valid());
+  EXPECT_FALSE(field.crossingStep(a,goal,goal,{car},2.04).valid());
+  car.p=b;
+  EXPECT_FALSE(field.crossingStep(a,b,goal,{car},2.04).valid());
+}
+
+TEST(CrossingQueue, RequireAnObservedReturnAVisibleLevelChordAndSpaceToClearTheLane){
+  for(int sign:{-1,1}) for(int k:{0,1}){
+    const V2 lane=sign*V2::Unit(k),n=V2::Unit(1-k);
+    const V2 p=.34*lane+1.12*n,goal=-.88*n;
+    CrossingQueue history;
+    Track car{7,52,V2::Zero(),V2::Zero(),.46,1.,.1};
+    const auto choose=[&](double t,const V2& from,bool clear){
+      return history.choose(from,V2::Zero(),goal,car,t,2.95,.015,[&](const V2&){return clear;});
+    };
+    for(int i=0;i<=36;++i){
+      const double t=1.+i*.1;
+      car.p=.072*std::abs(18-i)*lane;
+      car.stamp=car.moving_stamp=t;
+      car.inbound=car.v=(i<18?-.72:.72)*lane;
+      history.observe(car,t+.04);
+      if(i<=20){EXPECT_FALSE(choose(t+.04,p,true));}
+      if(i==26){
+        const V2 from=1.58*lane+1.2*n;
+        const auto stage=choose(t+.04,from,true);
+        ASSERT_TRUE(stage);
+        EXPECT_FALSE(stage->across);
+        EXPECT_GT(stage->end.dot(n),1.);
+        const V2 sight=(stage->look-from).normalized();
+        EXPECT_GT(sight.dot((car.p-from).normalized()),.86);
+        EXPECT_GT(sight.dot((stage->end-from).normalized()),.76);
+        EXPECT_FALSE(choose(t+.04,from,false));
+      }
+    }
+    EXPECT_FALSE(choose(4.64,p,false));
+    EXPECT_FALSE(choose(4.81,p,true));
+    EXPECT_FALSE(choose(4.64,.24*lane+.66*n,true));
+    const auto exit=choose(4.64,p,true);
+    ASSERT_TRUE(exit);
+    ASSERT_TRUE(exit->across);
+    EXPECT_LT(exit->end.dot(n),-1.);
+    EXPECT_LT(exit->end.dot(lane),-.6);
+    const V2 v=V2::Zero();
+    car.p=.78*lane;
+    EXPECT_FALSE(CrossingQueue::opening(p,v,exit->end,lane,car,4.64,2.95,.015));
+    car.p=1.29*lane;car.v*=-1.;
+    EXPECT_FALSE(CrossingQueue::opening(p,v,exit->end,lane,car,4.64,2.95,.015));
+    history.crossing(exit->end,p,4.64);
+    EXPECT_FALSE(choose(4.73,p,false));
+    EXPECT_TRUE(choose(4.77,p,true));
+    EXPECT_FALSE(choose(4.82,exit->end,true));
+    EXPECT_FALSE(choose(6.28,p,true));
+  }
+}
+
+TEST(CrossingQueue, ShelteringAndClearingDependOnTheMeasuredSideAndCurrentFrame){
+  for(int sign:{-1,1}) for(int k:{0,1}){
+    const V2 lane=sign*V2::Unit(k),n=V2::Unit(1-k);
+    const V2 from=.33*lane+1.15*n,exit=-1.*lane-1.22*n;
+    const V2 step=(exit-from).normalized();
+    CrossingQueue history;
+    Track car{8,39,V2::Zero(),V2::Zero(),.46,1.,.1};
+    for(int i=0;i<=36;++i){
+      car.stamp=car.moving_stamp=1.+.1*i;
+      car.p=.072*std::abs(18-i)*lane;
+      car.inbound=car.v=(i<18?-.72:.72)*lane;
+      history.observe(car,car.stamp+.05);
+    }
+    const V2 p=from+1.20*step;
+    const auto clear=[&](const Track& o,const V2& v,double t){
+      return history.clearing(p,v,2.80*step,o,t,2.95,.015,.020);
+    };
+    history.shoulder(from);
+    EXPECT_TRUE(history.shelter(from,V2::Zero(),car,4.68));
+    EXPECT_FALSE(history.shelter(from-.38*n,V2::Zero(),car,4.68));
+    EXPECT_FALSE(clear(car,2.55*step,4.67));
+    history.crossing(exit,from,4.07);
+    EXPECT_FALSE(history.shelter(from,V2::Zero(),car,4.68));
+    const auto ok=clear(car,2.55*step,4.67);
+    ASSERT_TRUE(ok);
+    EXPECT_GT(ok->command.dot(step),2.);
+    EXPECT_FALSE(clear(car,V2::Zero(),4.67));
+    EXPECT_FALSE(clear(car,2.55*step,4.79));
+    auto wrong=car;wrong.id++;
+    EXPECT_FALSE(clear(wrong,2.55*step,4.67));
+    auto near=car;near.p=.35*lane;
+    EXPECT_FALSE(clear(near,2.55*step,4.67));
+  }
+}
+
+TEST(CrossingQueue, ApproachOnTheOriginalSideCannotStartACrossing){
+  for(int sign:{-1,1}) for(int k:{0,1}){
+    const V2 lane=sign*V2::Unit(k),n=V2::Unit(1-k);
+    const V2 p=2.18*lane+1.82*n,goal=-.88*n;
+    CrossingQueue q;
+    Track car{7,30,1.36*lane,-.72*lane,.46,1.,.1};
+    for(int i=0;i<=16;++i){
+      car.stamp=car.moving_stamp=1.+.10*i;
+      car.inbound=car.v;
+      car.p=(1.36-.072*i)*lane;
+      q.observe(car,car.stamp+.06);
+    }
+    auto stage=[&](bool open,double age=.06){
+      return q.choose(p,V2::Zero(),goal,car,car.stamp+age,2.95,.015,[&](const V2&){return open;});
+    };
+    EXPECT_FALSE(stage(false));
+    EXPECT_FALSE(stage(true,.23));
+    auto s=stage(true);
+    ASSERT_TRUE(s);
+    EXPECT_FALSE(s->across);
+    EXPECT_GT(s->end.dot(n),1.06);
+    EXPECT_LT(s->end.dot(lane),.8);
+    q.shoulder(s->end);
+    car.stamp+=.1;
+    q.observe(car,car.stamp+.06);
+    const auto next=q.choose(s->end,V2::Zero(),goal,car,car.stamp+.06,2.95,.015,
+                             [](const V2&){return true;});
+    ASSERT_TRUE(next);
+    EXPECT_FALSE(next->across);
+    EXPECT_TRUE(q.staged());
+  }
+}
+
+TEST(CrossingQueue, HoldOnlyOnTheSafeShoulderWithFreshClearance){
+  CrossingQueue q;
+  Track car{7,32,V2::Zero(),V2::Zero(),.46,1.,.1};
+  for(int i=0;i<=36;++i){
+    car.stamp=car.moving_stamp=1.+i*.10;
+    car.p.x()=.072*std::abs(18-i);
+    car.v.x()=i<18?-.72:.72;car.inbound=car.v;
+    q.observe(car,car.stamp+.05);
+  }
+  const V2 p(.38,1.15);
+  q.shoulder(p);
+  EXPECT_TRUE(q.stationaryView(p,V2::Zero(),{car},4.66));
+  EXPECT_FALSE(q.stationaryView(p,V2::Zero(),{},4.66));
+  EXPECT_FALSE(q.stationaryView(p,V2::Zero(),{car},5.08));
+  EXPECT_FALSE(q.stationaryView(p,V2(.5,0.),{car},4.66));
+  EXPECT_FALSE(q.stationaryView(p-.27*V2::UnitY(),V2::Zero(),{car},4.66));
+  auto extra=car;extra.id++;extra.p=V2(.22,1.8);extra.v.setZero();
+  EXPECT_FALSE(q.stationaryView(p,V2::Zero(),{car,extra},4.66));
+  car.v.y()=.28;
+  EXPECT_FALSE(q.stationaryView(p,V2::Zero(),{car},4.66));
+}
+
+TEST(CrossingQueue, VetoedLaunchMustAcquireAFreshOpening){
+  CrossingQueue q;
+  Track car{7,32,V2::Zero(),V2::Zero(),.46,1.,.1};
+  for(int i=0;i<=36;++i){
+    car.stamp=car.moving_stamp=1.+i*.10;
+    car.p.x()=.072*std::abs(18-i);
+    car.v.x()=i<18?-.72:.72;car.inbound=car.v;
+    q.observe(car,car.stamp+.05);
+  }
+  const V2 p(.32,1.15);
+  q.shoulder(p);
+  q.crossing(V2(-1.,-1.18),p,4.21);
+  EXPECT_FALSE(q.staged());
+  const auto move=q.choose(p,V2::Zero(),V2(0.,-.88),car,4.65,2.95,.015,
+                           [](const V2&){return true;});
+  ASSERT_TRUE(move);
+  EXPECT_FALSE(move->across);
+  EXPECT_TRUE(move->end.isApprox(p));
+  EXPECT_TRUE(q.staged());
+}
+
+TEST(CrossingQueue, AStationaryCarAndSmallShiftsDoNotTriggerTheBypass){
+  const V2 p(1.5,1.21),end(0.,-.9);
+  CrossingQueue history;
+  for(int i=0;i<=86;++i){
+    const double t=1.+i*.1;
+    Track car{4,20,{i<31?.04*i:1.2+.04*(i%2),0.},{i<31?.40:0.,0.},.44,t,0.};
+    car.moving_stamp=std::min(4.,t);
+    history.observe(car,t+.10);
+    EXPECT_FALSE(history.choose(p,V2::Zero(),end,car,t+.10,3.,.015,[](const V2&){return true;}));
+  }
+}
+
+TEST(CrossingWatch, WatchAShortCrossingFromTheSafeSideWithoutBlockingAnEscape){
+  auto w=hall();
+  PlannerConfig cfg;cfg.field_grade=true;
+  Planner planner(w,cfg);
+  for(double s:{-1.,1.}){
+    const V2 from(-1.9*s,0.),goal(s,.3);
+    Track car{1,12,{0.,-.32},{0.,.72},.45,3.1,1.};
+    car.inbound=car.v;car.moving_stamp=3.;
+    auto view=CrossingWatch::pick(from,goal,{car},3.2);
+    ASSERT_TRUE(view);
+    EXPECT_LT(s*view->stop.x(),-1.14);
+    EXPECT_GT(s*view->stop.x(),-1.24);
+    auto leg=planner.plan(from,view->stop,{car},3.2);
+    ASSERT_TRUE(leg.valid());
+    ASSERT_TRUE(planner.plan(view->stop,view->stop,{car},3.2).valid());
+    EXPECT_TRUE(view->rate(stationary(view->stop)));
+    EXPECT_FALSE(CrossingWatch::pick({-s*.76,0.},goal,{car},3.2));
+    EXPECT_FALSE(CrossingWatch::pick(from,from+V2(0.,1.6),{car},3.2));
+    EXPECT_FALSE(CrossingWatch::pick(from,goal,{car},4.));
+    car.v.setZero();car.stamp=4.;
+    EXPECT_TRUE(CrossingWatch::pick(from,goal,{car},4.15));
+    EXPECT_TRUE(CrossingWatch::pick(from,goal,{car},4.6));
+    EXPECT_FALSE(CrossingWatch::pick(from,goal,{car},5.2));
+    car.unseen=true;
+    EXPECT_FALSE(CrossingWatch::pick(from,goal,{car},4.15));
+  }
+}
+
+TEST(ParkingView, ObserveBothEndsOfAClosingStripWithoutOpeningTheParkedBox){
+  for(int k:{0,1}) for(int sign:{-1,1}){
+    const V2 axis=sign*V2::Unit(k);
+    const auto sample=[&](double t,double movement,double clip){
+      Track car{1,23,V2::Zero(),V2::Zero(),.42,t,1.};
+      car.strip={V2(-.26,-.26)+movement*axis,V2(.26,.26)+movement*axis,18};
+      car.strip.high[1-k]-=clip;
+      return car;
+    };
+    ParkingStrip strip;
+    const V2 p=V2::Zero();
+    EXPECT_EQ(strip.observe(sample(4.,0.,.05),axis,.268,p).speed,0.);
+    EXPECT_EQ(strip.observe(sample(4.1,.019,.2),axis,.268,p).speed,0.);
+    const auto measured=sample(4.2,.065,.34);
+    auto copy=strip;
+    const auto event=strip.observe(measured,axis,.268,p);
+    EXPECT_NEAR(event.speed,.325,1.e-7);
+    EXPECT_NEAR(event.advance,.057,1.e-7);
+    EXPECT_FALSE(measured.shapeKnown());
+    for(int variant=0;variant<6;++variant){
+      auto test=copy;
+      auto o=measured;
+      if(variant==0) o.strip.low[1-k]+=.045;
+      if(variant==1) o.strip.observations=7;
+      if(variant==2) o.split_axis=1-k;
+      if(variant==3) o.stamp=4.38;
+      if(variant==4) (sign>0?o.strip.low:o.strip.high)[k]-=.042*sign;
+      if(variant==5) o=sample(4.2,.014,.34);
+      EXPECT_EQ(test.observe(o,axis,.268,p).speed,0.);
+    }
+  }
+}
+
+TEST(ParkingView, OnlyKeepTheStoppingYawIfItAlsoKeepsTheParkedCarInView){
+  for(double sign:{-1.,1.}){
+    const Goal goal{{.34*sign,0.},0.};
+    Track car{2,26,{.38*sign,.84},V2::Zero(),.45,4.81,1.};
+    car.quiet=5;
+    auto m=stationary(V2::Zero(),-.11*sign);
+    m.velocity.x()=1.24*sign;m.omega.z()=2.16*sign;
+    const auto rate=ParkingView::interruptedStop(m,goal,{car},4.92);
+    ASSERT_TRUE(rate);
+    EXPECT_LT(*rate*sign,-.1);
+    EXPECT_FALSE(ParkingView::interruptedStop(m,goal,{car,car},4.92));
+    EXPECT_FALSE(ParkingView::interruptedStop(m,goal,{car},5.05));
+    EXPECT_FALSE(ParkingView::interruptedStop(m,{goal.p,kPi},{car},4.92));
+    auto other=car;
+    other.p.y()*=-1;
+    EXPECT_FALSE(ParkingView::interruptedStop(m,goal,{other},4.92));
+    other=car;other.departing=1;
+    EXPECT_FALSE(ParkingView::interruptedStop(m,goal,{other},4.92));
+    other=car;other.inbound={.8,0.};other.moving_stamp=4.;
+    EXPECT_FALSE(ParkingView::interruptedStop(m,goal,{other},4.92));
+    m.velocity.setZero();
+    EXPECT_FALSE(ParkingView::interruptedStop(m,goal,{car},4.92));
+  }
+}
+
+TEST(ParkingView, DenseSideMotionCanPrecedeTheUnionOfParkedReturns){
+  for(int k:{0,1}) for(int sign:{-1,1}){
+    const V2 axis=double(sign)*V2::Unit(k);
+    auto sample=[&](double t,double front,double back){
+      Track o{3,40,V2::Zero(),V2::Zero(),.44,t,1.};
+      o.strip={V2::Constant(-.26),V2::Constant(.26),220};
+      (sign==1?o.strip.high:o.strip.low)[k]=sign*front;
+      (sign==1?o.strip.low:o.strip.high)[k]=sign*back;
+      return o;
+    };
+    ParkingStrip s;
+    const V2 p=V2::Zero();
+    EXPECT_EQ(s.observe(sample(2.,.237,-.257),axis,.270,p).speed,0.);
+    EXPECT_EQ(s.observe(sample(2.1,.244,-.241),axis,.270,p).speed,0.);
+    ParkingStrip early;
+    EXPECT_EQ(early.observe(sample(2.,.237,-.250),axis,.270,p).speed,0.);
+    EXPECT_EQ(early.observe(sample(2.1,.243,-.246),axis,.270,p).speed,0.);
+    EXPECT_GT(early.observe(sample(2.2,.268,-.239),axis,.270,p).speed,0.);
+    for(int variant=0;variant<4;++variant){
+      ParkingStrip cropped;
+      EXPECT_EQ(cropped.observe(sample(2.,.245,-.270),axis,.260,p).speed,0.);
+      EXPECT_EQ(cropped.observe(sample(2.1,.258,variant==1?-.266:-.251),axis,.260,p).speed,0.);
+      auto third=sample(2.2,.270,variant==2?-.238:-.219);
+      if(variant==3){third.strip.high[1-k]+=.005;third.strip.low[1-k]+=.005;}
+      EXPECT_EQ(cropped.observe(third,axis,.260,p).speed>0.,variant==0);
+    }
+    for(int variant=0;variant<8;++variant){
+      auto test=s;
+      auto car=sample(2.2,.268,-.228);
+      if(variant==1) car.strip.observations=175;
+      if(variant==2){
+        car.strip.high[1-k]+=.010;
+        car.strip.low[1-k]+=.010;
+      }
+      if(variant==3) car=sample(2.2,.268,-.262);
+      if(variant==4) car=sample(2.2,.250,-.228);
+      if(variant==5) car.stamp=2.32;
+      if(variant==6) car.split_axis=k;
+      const auto change=test.observe(car,axis,.270,variant==7?.02*axis:p);
+      if(variant==0){
+        EXPECT_NEAR(change.advance,.020,1.e-7);
+        EXPECT_NEAR(change.speed,.20,1.e-7);
+      } else EXPECT_EQ(change.speed,0.);
+    }
+  }
+}
+
+TEST(ParkingStrip, ReopeningCropRequiresAdvancingEdgesAndCentroid){
+  for(int k:{0,1}) for(int sign:{-1,1}){
+    const V2 axis=sign*V2::Unit(k),origin=V2::Zero();
+    const auto sample=[&](double t,double front,double back){
+      Track o{3,28,origin,origin,.46,t,1.};
+      o.strip={V2::Constant(-.19),V2::Constant(.17),420};
+      (sign==1?o.strip.high:o.strip.low)[k]=sign*front;
+      (sign==1?o.strip.low:o.strip.high)[k]=sign*back;
+      return o;
+    };
+    ParkingStrip seed;
+    EXPECT_EQ(seed.observe(sample(2.,.241,-.248),axis,.246,origin).speed,0.);
+    EXPECT_EQ(seed.observe(sample(2.1,.252,-.263),axis,.246,origin).speed,0.);
+    for(int mode=0;mode<7;++mode){
+      auto guard=seed;
+      auto o=sample(2.2,mode==1?.260:.274,mode==2?-.250:-.215);
+      o.last_step=mode==3?V2::Zero().eval():V2(.035*axis);
+      o.last_measurement=(mode==4?.012:.03)*axis;
+      if(mode==5) o.strip.observations=182;
+      if(mode==6) o.split_axis=k;
+      EXPECT_EQ(guard.observe(o,axis,.246,origin).speed>0.,mode==0);
+    }
+  }
+}
+
+TEST(ParkingHandoff, ACoherentSmallAdvancePostponesRelease){
+  for(int k:{0,1}) for(int sign:{1,-1}){
+    Track car{4,24,V2::Zero(),V2::Zero(),.45,4.,1.};
+    const ParkedApproach face{4,k,sign};
+    car.quiet=8;
+    car.measured=car.box={V2::Constant(-.30),V2::Constant(.30),7};
+    car.strip={V2::Constant(-.27),V2::Constant(.27),970};
+    ParkingHandoff handoff;
+    for(int i=0;i<4;++i){
+      car.stamp=4.+i*.10;
+      EXPECT_EQ(handoff.stationary(face,car,4.,car.stamp+.03),i==3);
+    }
+    car.strip.low[k]+=.009*sign;car.strip.high[k]+=.008*sign;
+    car.last_step[k]=.008*sign;
+    car.stamp=4.4;
+    EXPECT_FALSE(handoff.stationary(face,car,4.,4.43));
+    EXPECT_FALSE(handoff.stationary(face,car,4.,4.46));
+    EXPECT_FALSE(car.departing);
+  }
+}
+
+TEST(ParkingRefuge, ClearTheNearSideOfOnlyALiveStationaryFace){
+  for(int k:{0,1}) for(int sign:{1,-1}) for(int side:{1,-1}){
+    const V2 axis=sign*V2::Unit(k),out=side*V2::Unit(1-k);
+    Track car{4,24,V2::Zero(),V2::Zero(),.45,4.,1.};
+    car.quiet=8;
+    car.measured=car.box={V2::Constant(-.30),V2::Constant(.30),7};
+    V2 p=.96*axis+.50*out,goal=.72*axis+.3*out;
+    const auto choice=ParkingRefuge::pick(p,goal,car,4.12);
+    ASSERT_TRUE(choice);
+    EXPECT_GT(choice->step.dot(out),.40);
+    EXPECT_NEAR(choice->step.dot(axis),0.,1.e-8);
+    EXPECT_GT((p-choice->look).dot(axis),.55);
+    EXPECT_FALSE(ParkingRefuge::pick(p,goal,car,4.25));
+    EXPECT_FALSE(ParkingRefuge::pick(.96*axis,goal,car,4.04));
+    EXPECT_FALSE(ParkingRefuge::pick(.96*axis+1.11*out,goal,car,4.04));
+    car.departing=true;
+    EXPECT_FALSE(ParkingRefuge::pick(p,goal,car,4.12));
+  }
+}
+
+TEST(ParkingHandoff, OnlyAVisibleNeighbourWithStationaryEndsCanReleaseControl){
+  for(int k:{0,1}) for(int sign:{1,-1}){
+    ParkedApproach face{3,k,sign};
+    Track o{3,41,{0.,0.},V2::Zero(),.45,4.,1.};
+    o.quiet=5;
+    o.box=o.measured={V2::Constant(-.31),V2::Constant(.31),9};
+    o.strip={V2::Constant(-.29),V2::Constant(.29),227};
+    ParkingHandoff handoff;
+    EXPECT_FALSE(handoff.stationary(face,o,4.01,4.10));
+    for(int i=1;i<=3;++i){
+      o.stamp=4.+.1*i;
+      EXPECT_FALSE(handoff.stationary(face,o,4.01,o.stamp+.06));
+    }
+    o.stamp=4.4;
+    EXPECT_TRUE(handoff.stationary(face,o,4.01,4.46));
+    for(int i=0;i<7;++i){
+      auto check=handoff;
+      Track q=o;
+      q.stamp=4.5;
+      if(i==0) q.strip.low[1-k]=-.125;
+      if(i==1) q.strip.low[k]+=.031;
+      if(i==2) q.unseen=true;
+      if(i==3) q.brake_hint[k]=.33;
+      if(i==4) q.id++;
+      if(i==5) q.split_axis=k;
+      EXPECT_FALSE(check.stationary(face,q,4.01,i==6?4.80:4.58));
+    }
+    o.stamp=4.5;
+    EXPECT_FALSE(handoff.stationary(face,o,4.45,4.58));
+  }
+}
+
+TEST(ParkingHandoff, PartialSweepCanTrackBothEndsButCannotReleaseTheVehicle){
+  Track car{4,24,V2::Zero(),V2::Zero(),.45,4.,1.};
+  const ParkedApproach face{4,1,1};
+  car.quiet=8;
+  car.measured=car.box={V2::Constant(-.30),V2::Constant(.30),7};
+  car.strip={V2(-.29,-.25),V2(-.02,.25),240};
+  ParkingHandoff handoff;
+  for(int i=0;i<6;++i){
+    car.stamp=4.+i*.1;
+    EXPECT_FALSE(handoff.stationary(face,car,4.,car.stamp+.05));
+  }
+  car.stamp=4.6;car.strip.high.x()=.28;
+  EXPECT_TRUE(handoff.stationary(face,car,4.,4.66));
+  car.stamp=4.7;car.strip.low.y()+=.033;
+  EXPECT_FALSE(handoff.stationary(face,car,4.,4.76));
+}
+
+TEST(ParkingHandoff, ReturnToTheFaceAfterLookingBackAtTheExit){
+  ParkingHandoff guard;
+  EXPECT_FALSE(guard.reacquired(2.8,.12,true));
+  EXPECT_FALSE(guard.reacquired(2.7,-.52,true));
+  EXPECT_FALSE(guard.reacquired(2.35,-.71,false));
+  EXPECT_FALSE(guard.reacquired(2.25,.65,false));
+  EXPECT_TRUE(guard.reacquired(2.7,.24,true));
+  EXPECT_FALSE(guard.reacquired(2.7,.24,false));
+  EXPECT_FALSE(guard.reacquired(3.2,.24,true));
+  EXPECT_FALSE(guard.reacquired(2.7,.24,true));
+}
+
+TEST(ParkingStrip, FastDepartureNeedsBothEndsACentreAndACommonEdge){
+  for(int k:{0,1}) for(int sign:{1,-1}) for(int mode=0;mode<6;++mode){
+    const V2 axis=sign*V2::Unit(k);
+    Track o{2,48,V2::Zero(),V2::Zero(),.45,2.,1.};
+    o.strip={V2::Constant(-.25),V2::Constant(.25),1420};
+    ParkingStrip guard;
+    const auto sample=[&](){return guard.observe(o,axis,.265,V2::Zero()).speed;};
+    // A small opening of the crop keeps this separate from the
+    // existing monotonically advancing three-scan case.
+    o.strip.low+=.009*axis;o.strip.high+=.009*axis;
+    EXPECT_EQ(sample(),0.);
+    o.strip.low-=.009*axis;o.strip.high-=.009*axis;
+    o.stamp+=.10;EXPECT_EQ(sample(),0.);
+    o.stamp+=.10;
+    o.last_measurement=o.last_step=.033*axis;
+    o.strip.low+=.034*axis;o.strip.high+=.034*axis;
+    if(mode==1) o.last_measurement.setZero();
+    if(mode==2) o.last_step.setZero();
+    if(mode==3) o.strip.low-=.034*axis;
+    if(mode==4) o.strip.high-=.034*axis;
+    if(mode==5){o.strip.low[1-k]+=.018;o.strip.high[1-k]+=.018;}
+    EXPECT_EQ(sample()>0.,mode==0);
+  }
+}
+
+TEST(ParkingView, HoldOnlyTwoMoreScansOnACroppedSidewaysStep){
+  for(int axis:{0,1}){
+    ParkedApproach face{3,axis,1};
+    Track car{3,31,{0.,0.},V2::Zero(),.41,4.1,1.};
+    car.quiet=5;car.anchor_radius=.47;car.last_extent=.378;
+    car.brake_hint[1-axis]=-.61;
+    car.measured=car.box={V2(-.30,-.26),V2(.30,.26),8};
+    ParkingRecheck hold;
+    ASSERT_TRUE(hold.hold(face,car,4.16));
+    EXPECT_TRUE(hold.hold(face,car,4.18));
+    auto copy=hold;
+    EXPECT_FALSE(copy.hold(face,car,4.28));
+    auto other=car;other.id=4;copy=hold;
+    EXPECT_FALSE(copy.hold(face,other,4.18));
+    other=car;other.brake_hint[axis]=.34;copy=hold;
+    EXPECT_FALSE(copy.hold(face,other,4.15));
+    other=car;other.departing=1;copy=hold;
+    EXPECT_FALSE(copy.hold(face,other,4.15));
+    other=car;other.last_extent=.468;copy={};
+    EXPECT_FALSE(copy.hold(face,other,4.16));
+    car.stamp=4.2;car.brake_hint.setZero();
+    EXPECT_TRUE(hold.hold(face,car,4.22));
+    EXPECT_TRUE(hold.hold(face,car,4.29));
+    car.stamp=4.3;
+    EXPECT_FALSE(hold.hold(face,car,4.32));
+    EXPECT_LT(hold.first,0.);
+  }
+}
+
+TEST(ParkingView, ReacquireOnlyOnTheReturnStrokeOfAnUprightShortArc){
+  Gimbal g;g.connected=g.want_upright=true;g.joints.roll=kPi/2;
+  ParkingScan control{1.,false};
+  const auto measure=[&](double t,double angle,double rate,bool running){
+    g.joints.t=t-.015;g.joints.yaw=angle+2*kPi;g.joints.dyaw=rate;
+    g.spinning=running;control.update(g,t);
+  };
+  measure(1.08,2.52,1.,false);
+  EXPECT_FALSE(control.forward);
+  measure(1.28,2.76,-.2,false);
+  EXPECT_FALSE(control.forward);
+  measure(1.76,2.58,-.75,false);
+  EXPECT_TRUE(control.forward);
+  measure(1.85,2.49,-.58,true);
+  EXPECT_TRUE(control.forward);
+  measure(2.37,2.40,.66,true);
+  EXPECT_TRUE(control.active());
+  EXPECT_FALSE(control.forward);
+  auto original=control;
+  control.update(g,2.49);
+  EXPECT_FALSE(control.active());
+  control=original;measure(2.71,3.08,.22,true);
+  EXPECT_FALSE(control.active());
+  control=original;measure(5.01,2.53,-.86,false);
+  EXPECT_FALSE(control.active());
+  control=original;g.want_upright=false;
+  measure(2.90,2.50,-.87,false);
+  EXPECT_FALSE(control.active());
+}
+
+TEST(ParkingView, KeepTheEscapeSideInViewWhileHomingOnlyForTheMatchingApproach){
+  for(int axis:{0,1}) for(int sign:{-1,1}){
+    const V2 n=sign*V2::Unit(axis),side=normal(n);
+    const double yaw=std::atan2(-n.x(),n.y());
+    auto m=stationary(.93*n+.30*side,yaw+.12);
+    ParkedApproach face{7,axis,sign,m.base.xy()};
+    Track o{7,18,V2::Zero(),V2::Zero(),.46,2.,.1};
+    o.quiet=8;o.box.observations=8;o.measured.observations=5;
+    auto stop=[&](double angle,double rate=1.5,double t=2.09){
+      return ParkingView::returnAcrossSide(face,o,m,yaw,angle,rate,t);
+    };
+    EXPECT_TRUE(stop(2.39));
+    EXPECT_TRUE(stop(2.39+2*kPi));
+    EXPECT_FALSE(stop(2.21));
+    EXPECT_FALSE(stop(2.75));
+    EXPECT_FALSE(stop(2.39,-1.5));
+    EXPECT_FALSE(stop(2.39,1.5,2.23));
+    o.p=.55*side;
+    EXPECT_FALSE(stop(2.39));
+    o.p.setZero();
+    o.departing=1;
+    EXPECT_FALSE(stop(2.39));
+  }
+}
+
+TEST(CrossingWatch, DelayOnlyForARepeatedHeightChangeOnTheActualDetour){
+  auto w=hall();
+  Plan route;
+  const V2 start(-2.,0.),goal(1.,0.);
+  const auto time=[&](){return CrossingWatch::budget(w,route,start,goal);};
+  const double ordinary=time();
+  route.points.resize(3);
+  route.points[0].p=start;route.points[1].p.setZero();route.points[2].p=goal;
+  EXPECT_EQ(time(),ordinary);
+  for(double s:{1.,-1.}){
+    w.terrain[w.cell(V2::Zero())].z=s*.03;
+    EXPECT_EQ(time(),ordinary);
+    w.terrain[w.cell(V2::Zero())].z=s*.2;
+    EXPECT_NEAR(time(),ordinary+2.*kGradeWeight*.20,1.e-5);
+    w.terrain[w.cell(goal)].z=s*.2;
+    EXPECT_EQ(time(),ordinary);
+    w.terrain[w.cell(goal)].z=0.;
+    w.terrain[w.cell(V2::Zero())].z=s*1.1;
+    EXPECT_LE(time(),7.2);
+  }
+}
+
+TEST(StationScan, RequiresAnOpenLevelStoppedPadAndFreshEvidence){
+  auto w=hall(true);
+  Navigator nav(w,{});
+  Perception scene(w);
+  auto m=stationary({-2.,0.});
+  m.t=2.;
+  EXPECT_FALSE(nav.openForScan(m,scene,2.));
+  scene.stamp=1.9;
+  EXPECT_TRUE(nav.openForScan(m,scene,2.01));
+  EXPECT_FALSE(nav.openForScan(m,scene,2.08));
+  m.velocity.x()=.1;
+  EXPECT_FALSE(nav.openForScan(m,scene,2.));
+  m.velocity.setZero();
+  m.base.q=Q(Eigen::AngleAxisd(.08,V3::UnitY()));
+  EXPECT_FALSE(nav.openForScan(m,scene,2.));
+  m=stationary({0.,0.});m.t=2.;
+  EXPECT_FALSE(nav.openForScan(m,scene,2.));
+  ASSERT_TRUE(nav.accept({{2.,0.},0.},2.));
+  m=stationary({-2.,0.});m.t=2.;
+  EXPECT_FALSE(nav.openForScan(m,scene,2.));
+}
+
+TEST(SceneGuard, FieldCruiseUsesDistanceSinceLastInertialSample){
+  EXPECT_TRUE(SceneGuard::inertial(.059,1.29));
+  EXPECT_FALSE(SceneGuard::inertial(.060,.0));
+  EXPECT_TRUE(SceneGuard::inertial(.038,2.));
+  EXPECT_FALSE(SceneGuard::inertial(.040,2.));
+  EXPECT_TRUE(SceneGuard::inertial(.031,3.));
+  EXPECT_FALSE(SceneGuard::inertial(.032,3.));
+  EXPECT_FALSE(SceneGuard::inertial(-.04,2.));
+  EXPECT_FALSE(SceneGuard::inertial(.01,-.5));
+  EXPECT_FALSE(SceneGuard::inertial(NAN,2.));
+}
+
+TEST(SceneGuard, BrakingAndOldFramesCannotRenewAClearanceObservation){
+  SceneGuard guard;
+  EXPECT_TRUE(guard.allow(8.18,8.,2.));
+  EXPECT_FALSE(guard.allow(8.20,8.,2.));
+  EXPECT_FALSE(guard.allow(8.23,8.,0.));
+  EXPECT_FALSE(guard.allow(8.24,7.98,0.));
+  EXPECT_EQ(guard.stops(),1u);
+  EXPECT_TRUE(guard.allow(8.26,8.20,1.3));
+  EXPECT_TRUE(guard.allow(8.47,8.20,.7));
+  EXPECT_FALSE(guard.allow(8.51,8.20,.7));
+  EXPECT_FALSE(guard.allow(8.51,8.60,0.));
+  EXPECT_FALSE(guard.allow(8.51,8.50,NAN));
+  guard.reset();
+  EXPECT_TRUE(guard.allow(1.15,1.,2.));
+  EXPECT_EQ(guard.stops(),2u);
+}
+TEST(RouteHold, ALongReversalNeedsOpenBrakingRoomAndFreshSightOfTheCrossing){
+  Plan route,detour;
+  route.crossing.emplace();route.crossing->gate=2;route.crossing->entry=V2(3.25,1.0);
+  route.estimate=11.;
+  detour=route;detour.points.push_back({V2(0.,-1.),0.,0.});
+  detour.crossing->gate=3;detour.estimate=24.;
+  auto m=stationary({0.,0.},-kPi/2);
+  m.velocity.x()=2.9;
+  Track crossing{1,6,{2.4,-.25},{.02,.66},.45,2.,1.5};
+  RouteHold hold;
+  EXPECT_FALSE(hold.wait(route,detour,m,{crossing},2.05));
+  EXPECT_FALSE(hold.wait(route,detour,m,{crossing},2.19,true));
+  Track cut=crossing;cut.p={1.80,.01};cut.v.setZero();
+  EXPECT_TRUE(hold.safe(m,{crossing,cut},2.05,true));
+  cut.p.x()=1.60;
+  EXPECT_FALSE(hold.wait(route,detour,m,{crossing,cut},2.05,true));
+  auto short_detour=detour;short_detour.estimate=13.;
+  EXPECT_FALSE(hold.wait(route,short_detour,m,{crossing},2.05,true));
+  ASSERT_TRUE(hold.wait(route,detour,m,{crossing},2.05,true));
+  EXPECT_TRUE(hold.safe(m,{crossing},2.06));
+  EXPECT_FALSE(hold.safe(m,{crossing,cut},2.07));
+  m.velocity.setZero();
+  crossing.stamp=3.05;
+  EXPECT_TRUE(hold.wait(route,detour,m,{crossing},3.05,true));
+  EXPECT_FALSE(hold.wait(route,detour,m,{crossing},3.21,true));
+  hold.clear();
+  m.velocity.x()=2.9;
+  EXPECT_FALSE(hold.safe(m,{crossing},3.22));
 }
 TEST(RouteHold, BrakeBrieflyForAnApproachingVehicleWithoutRenewingTheDeadline){
   Plan route,detour;
@@ -144,6 +1262,40 @@ TEST(Grid, InvalidCoordinatesCannotWrap){
   for(int y=0;y<w.h;++y)for(int x=0;x<w.w;++x)
     ASSERT_EQ(w.cell(w.origin+w.res*V2(x,y)),w.index(x,y));
 }
+TEST(Estimator, DrawingCalibratesOnlyWithQuietImuAndIndependentStationaryViews){
+  auto world=hall();world.mode="coarse";
+  Cloud scan;
+  for(int i=-12;i<=12;++i) for(int j=-12;j<=12;++j){
+    scan.emplace_back(.08*i,.08*j,-.6);
+    scan.emplace_back(.08*i,-1.35,.08*j+.8);
+    scan.emplace_back(1.54,.08*i,.08*j+.8);
+  }
+  enum Case {Quiet,Spinning,Rolling,Disturbed,ClockFault,LostJoint};
+  for(Case mode:{Quiet,Spinning,Rolling,Disturbed,ClockFault,LostJoint}){
+    const V3 bias(.001,-.002,.003);
+    Estimator estimator(world,false,-1);
+    for(int i=0;i<=120;++i){
+      const double t=i*.005;
+      V3 rate=bias,force=mount(0.).q.conjugate()*V3(0.,0.,9.81);
+      if(mode==Spinning) rate.z()+=.4;
+      if(mode==Disturbed && i==75) force.x()+=7.;
+      if(mode==ClockFault && i==75) estimator.invalidateClock();
+      estimator.push(Imu{t,rate,force});
+      if(mode!=LostJoint || i<52 || i>80) estimator.push(Joints{t,0.,0.,0.,0.});
+      if(i==40) estimator.correct(t,scan);
+      if(i==120){
+        Cloud later=scan;
+        if(mode==Rolling) for(auto& v:later) v.x()-=.026;
+        estimator.correct(t,later);
+      }
+    }
+    EXPECT_LT((estimator.gyroBias()-(mode==Quiet?bias:V3::Zero())).norm(),1.e-8)<<mode;
+    EXPECT_FALSE(estimator.trusted(.60));
+    estimator.reset(true);
+    EXPECT_TRUE(estimator.gyroBias().isZero());
+  }
+}
+
 TEST(Estimator, EmptyAndReorderedInputCannotEstablishTrust){
   auto w=hall();Estimator filter(w,false,-1);
   EXPECT_FALSE(filter.trusted(1.));
@@ -554,6 +1706,26 @@ TEST(Estimator, ManyReturnsFromOneCornerCannotAuthorizeBoot){
   EXPECT_TRUE(matcher.visibility(rays,{}).bearingDiversity());
 }
 
+TEST(Estimator, CloseRivalsAllowANewSearchButCannotAuthorizeMotion){
+  SearchResult s;
+  s.best.matches=220;s.best.inliers=.94;s.best.rmse=.015;
+  s.best.quality=.920;s.alternative=.897;
+  EXPECT_TRUE(s.closeRivals());
+  EXPECT_FALSE(s.confident());
+  s.symmetric=true;
+  EXPECT_FALSE(s.closeRivals());
+  EXPECT_FALSE(s.confident());
+  s.symmetric=false;s.underconstrained=true;
+  EXPECT_FALSE(s.closeRivals());
+  EXPECT_FALSE(s.confident());
+  s.underconstrained=false;s.best.matches=32;
+  EXPECT_FALSE(s.closeRivals());
+  EXPECT_FALSE(s.confident());
+  s.best.matches=220;s.alternative=.875;
+  EXPECT_FALSE(s.closeRivals());
+  EXPECT_TRUE(s.confident());
+}
+
 TEST(Estimator, LongitudinalAmbiguityRequiresDistinctVerticalSurfaces){
   auto w=hall();
   Cloud scan;
@@ -634,6 +1806,43 @@ TEST(Estimator, SymmetricDetourProvidesOnlyALowerBoundAfterLoss){
   TravelBounds unknown;
   unknown.prepare(w,start);
   EXPECT_EQ(unknown.lower(w,other),0.);
+  EXPECT_EQ(unknown.sectionLower(w,start,other,5.),0.);
+}
+
+TEST(Estimator, CrossSectionsBoundContinuousTravelAndPreserveNarrowOpenings){
+  for(bool vertical:{false,true}) for(int sign:{-1,1}){
+    auto w=hall();
+    w.mode="adapted";
+    const auto xy=[&](double x,double y){return vertical?V2(y,x):V2(x,y);};
+    const V2 from=xy(sign*2.,0.),to=-from;
+    for(int i=0;i<w.w*w.h;++i){
+      const V2 p=w.center(i);
+      if(std::abs(p.x())<.99 && std::abs(p.y())<.99) w.terrain[i].blocked=1;
+    }
+    TravelBounds bounds;
+    bounds.prepare(w,from);
+    const double detour=bounds.sectionLower(w,from,to,6.);
+    EXPECT_GT(detour,4.35);
+    EXPECT_LE(detour,2.+2.*std::sqrt(2.));
+    EXPECT_GT(bounds.sectionLower(w,from,to,4.20),4.20);
+    EXPECT_EQ(bounds.sectionLower(w,from,V2(20.,0.),5.),0.);
+    EXPECT_EQ(bounds.sectionLower(w,to,from,5.),0.);
+    w.mode="coarse";
+    EXPECT_EQ(bounds.sectionLower(w,from,to,6.),bounds.lower(w,to));
+    w.mode="adapted";
+    // Just one half has a gap. Either orientation must admit the
+    // reflected opening. A narrow lane is free even if we cannot fit.
+    for(int i=0;i<w.w*w.h;++i){
+      const V2 p=w.center(i);
+      if(std::abs(p[vertical?0:1]-.05)<.01 && p[vertical?1:0]>=0.)
+        w.terrain[i].blocked=0;
+      if(std::abs(p[vertical?0:1]+.05)<.01 && p[vertical?1:0]>=0.)
+        w.terrain[i].blocked=0;
+    }
+    TravelBounds possible;
+    possible.prepare(w,from);
+    EXPECT_LE(possible.sectionLower(w,from,to,5.),4.01);
+  }
 }
 
 TEST(Estimator, ExtendedVerticalFacesIndicateHeadingButNotFieldSide){
@@ -703,6 +1912,8 @@ TEST(CloudPair, RigidRelativeTransformAndDegeneratePlane){
   auto flat=registerPair(last,reference,current,seed);
   ASSERT_TRUE(flat.valid());
   EXPECT_LT(flat.planar,1.e-6);
+  EXPECT_DOUBLE_EQ(registerPair(last,reference,current,seed,true).horizontal_info,0.);
+  EXPECT_FALSE(BrakingViews::constrained(unanchoredPair(last,reference,current,seed)));
   EXPECT_NEAR(flat.pose.p.z(),real.p.z(),.002);
   for(int i=-10;i<=10;++i) for(int j=-10;j<=10;++j){
     add({.07*i,-1.35,.07*j+.8});
@@ -711,6 +1922,19 @@ TEST(CloudPair, RigidRelativeTransformAndDegeneratePlane){
   auto fit=registerPair(last,reference,current,seed);
   ASSERT_TRUE(fit.valid());
   EXPECT_GT(fit.planar,.12);
+  EXPECT_DOUBLE_EQ(fit.horizontal_info,0.);
+  const auto assessed=registerPair(last,reference,current,seed,true);
+  EXPECT_GT(assessed.horizontal_info,8.);
+  EXPECT_LT((assessed.pose.p-fit.pose.p).norm(),1.e-9);
+  EXPECT_TRUE(BrakingViews::constrained(assessed));
+  for(double sign:{1.,-1.}){
+    Pose displaced=real;
+    displaced.p+=sign*V3(.060,-.060,0.);
+    const auto free=unanchoredPair(last,reference,current,displaced);
+    EXPECT_TRUE(BrakingViews::constrained(free));
+    EXPECT_LT((free.pose.p-real.p).norm(),.0001);
+    EXPECT_LT(free.pose.q.angularDistance(real.q),.0001);
+  }
   EXPECT_LT((fit.pose.p-real.p).norm(),.002);
   EXPECT_LT(fit.pose.q.angularDistance(real.q),.002);
 }
@@ -722,6 +1946,435 @@ TEST(Correlation, AContinuousHeadingDisambiguatesMirroredCandidates){
   EXPECT_FALSE(east.includes(kPi-.3));
   EXPECT_FALSE(east.includes(-.06));
 }
+TEST(ImuBracket, NeedsFreshLowDynamicEndpointsAndCannotBridgeWithoutALock){
+  const Imu a{1.,V3::Zero(),V3(0.,0.,9.81)},b{1.04,V3(.1,0.,0.),V3(0.,.4,9.8)};
+  EXPECT_TRUE(ImuBracket::usable(a,b,1.045,1.,0.));
+  const auto mid=ImuBracket::midpoint(a,b);
+  EXPECT_DOUBLE_EQ(mid.t,1.02);
+  EXPECT_DOUBLE_EQ(mid.omega.x(),.05);
+  EXPECT_DOUBLE_EQ(mid.acc.y(),.2);
+  EXPECT_FALSE(ImuBracket::usable(a,b,1.039,.6,0.));
+  EXPECT_FALSE(ImuBracket::usable(a,b,1.052,.6,0.));
+  EXPECT_FALSE(ImuBracket::usable(a,b,1.045,2.7,0.));
+  EXPECT_FALSE(ImuBracket::usable(a,b,1.045,.6,1.));
+  for(const auto& other: {Imu{1.043,b.omega,b.acc},Imu{1.96,b.omega,b.acc},
+                          Imu{1.04,V3(.45,0.,0.),b.acc},Imu{1.04,b.omega,V3(0.,7.,9.81)}})
+    EXPECT_FALSE(ImuBracket::usable(a,other,other.t+.005,.6,0.));
+  const World w=hall();
+  Estimator filter(w,false,1);
+  filter.push(Joints{1.,0.,0.,0.,0.});
+  filter.push(a,1.005);
+  filter.push(Joints{1.04,0.,0.,0.,0.});
+  filter.push(b,1.045);
+  EXPECT_EQ(filter.bounded_intervals,0);
+  EXPECT_FALSE(filter.trusted(1.045));
+  TimedScan scan{1.,.04,Cloud{Eigen::Vector3f::UnitX()},{.01f}};
+  EXPECT_FALSE(filter.compensate(scan));
+}
+TEST(StationaryViews, RequiresUnbrokenOverlappingViewsAndFreshConfirmation){
+  const auto scan=[](double delta,double yaw=0.,bool floor=false){
+    Cloud c;
+    const auto laser=mount(yaw).inverse();
+    auto add=[&](V3 p){
+      p.x()-=delta;
+      c.push_back((laser*p).cast<float>());
+    };
+    for(int i=-15;i<=15;++i) for(int j=-15;j<=15;++j){
+      add({.075*i,.075*j,-.22});
+      if(floor) continue;
+      add({.075*i,-1.35,.075*j+.8});
+      add({1.54,.075*i,.075*j+.8});
+    }
+    return c;
+  };
+  StationaryViews chain;
+  for(int k=0;k<15;++k){
+    const double joint=.02*k;
+    chain.add(1.,1.5+.3*k,joint,scan(.001*k,joint));
+  }
+  ASSERT_GE(chain.count(),10);
+  const auto limit=chain.unobserved(1.,6.,.32,scan(.013,.32));
+  ASSERT_TRUE(limit);
+  EXPECT_LT(*limit,1.5);
+  EXPECT_FALSE(chain.unobserved(1.,7.,.32,scan(.013,.32)));
+  EXPECT_FALSE(chain.unobserved(1.,6.,.32,scan(.12,.32)));
+  EXPECT_FALSE(chain.unobserved(2.,6.,.32,scan(.013,.32)));
+  chain.add(1.,7.2,.32,scan(.015,.32));
+  EXPECT_FALSE(chain.unobserved(1.,7.4,.32,scan(.016,.32)));
+  chain.add(1.,7.4,.32,scan(.016,.32));
+  const auto with_hole=chain.unobserved(1.,7.7,.32,scan(.017,.32));
+  ASSERT_TRUE(with_hole);
+  EXPECT_NEAR(*with_hole,*limit+1.5,1.e-6);
+  // A late stationary suffix may follow a prolonged spin-down. None of
+  // the time before the replacement anchor is credited as stationary.
+  StationaryViews late;
+  for(int k=0;k<9;++k) late.add(1.,4.7+.3*k,0.,scan(.001*k));
+  EXPECT_FALSE(late.unobserved(1.,7.5,0.,scan(.010)));
+  for(int k=9;k<13;++k) late.add(1.,4.7+.3*k,0.,scan(.001*k));
+  const auto charged=late.unobserved(1.,8.6,0.,scan(.014));
+  ASSERT_TRUE(charged);
+  EXPECT_NEAR(*charged,3.7+.3+.10,1.e-6);
+  EXPECT_FALSE(late.unobserved(1.,8.6,0.,scan(.09)));
+  StationaryViews too_late;
+  for(int k=0;k<15;++k) too_late.add(1.,6.2+.3*k,0.,scan(.001*k));
+  EXPECT_FALSE(too_late.unobserved(1.,10.65,0.,scan(.016)));
+  StationaryViews settling;
+  for(int k=0;k<7;++k) settling.add(1.,1.5+.25*k,0.,scan(.001*k));
+  settling.add(1.,3.8,0.,scan(.057));
+  ASSERT_TRUE(settling.split());
+  EXPECT_FALSE(settling.unobserved(1.,4.1,0.,scan(.058)));
+  for(int k=1;k<=6;++k) settling.add(1.,3.8+.25*k,0.,scan(.057+.001*k));
+  const auto budget=settling.unobserved(1.,5.55,0.,scan(.061));
+  ASSERT_TRUE(budget);
+  EXPECT_NEAR(*budget,.5+.8+.25+.20,1.e-6);
+  // A fresh scan consistent with the second stop only is insufficient.
+  EXPECT_FALSE(settling.unobserved(1.,5.55,0.,scan(.096)));
+  settling.add(1.,5.6,0.,scan(.125));
+  EXPECT_FALSE(settling.split());
+  for(int scenario=0;scenario<4;++scenario){
+    StationaryViews test;
+    for(int k=0;k<15;++k){
+      const double delta=scenario==0?.018*k:scenario==1?0.:.001*k;
+      if(scenario!=3 || k<5 || k>=12)
+        test.add(1.,1.5+.3*k,0.,scan(delta,0.,scenario==2));
+    }
+    EXPECT_FALSE(test.unobserved(1.,6.,.32,scan(.013,.32))) << scenario;
+  }
+}
+
+TEST(DelayedView, EncoderOnlyAlignmentIncludesTheArmAndRequiresFullCoverage){
+  const double start=2.005,mid=start+.05;
+  for(double omega:{-1.52,1.52}){
+    const auto yaw=[&](double t){return wrap(kPi+omega*(t-mid));};
+    std::deque<Joints> joints;
+    for(int i=0;i<=11;++i){
+      const double t=2.+.01*i;
+      joints.push_back({t,yaw(t),i*.1,omega,10.});
+    }
+    TimedScan frame{start,.1,{},{}};
+    const V3 wall{2.,-.52,.33};
+    for(float dt:{.1f,.071f,0.f,.013f,.050f}){
+      frame.offsets.push_back(dt);
+      frame.points.push_back((mount(yaw(start+dt)).inverse()*wall).cast<float>());
+    }
+    const auto initial=frame.points;
+    const auto result=centredView(frame,joints,yaw(mid));
+    ASSERT_TRUE(result);
+    for(const auto& p:*result)
+      EXPECT_LT((mount(yaw(mid))*p.cast<double>()-wall).norm(),1.e-6);
+    EXPECT_EQ(frame.points,initial);
+    auto missing=joints;
+    missing.erase(missing.begin()+4);
+    EXPECT_FALSE(centredView(frame,missing,yaw(mid)));
+    missing=joints;missing.pop_front();
+    EXPECT_FALSE(centredView(frame,missing,yaw(mid)));
+    missing=joints;missing.pop_back();
+    EXPECT_FALSE(centredView(frame,missing,yaw(mid)));
+    missing=joints;missing[3].yaw+=.25;
+    EXPECT_FALSE(centredView(frame,missing,yaw(mid)));
+    frame.offsets[2]=.105f;
+    EXPECT_FALSE(centredView(frame,joints,yaw(mid)));
+    frame.offsets[2]=std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(centredView(frame,joints,yaw(mid)));
+    frame.offsets.clear();
+    EXPECT_FALSE(centredView(frame,joints,yaw(mid)));
+  }
+}
+
+TEST(Estimator, RestartsNeedFreshReciprocalGeometryAndConsistentRotation){
+  auto scan=[](double shift,double yaw,bool flat=false){
+    const Pose base{V3(shift,0.,0.),rz(yaw)};
+    const auto sensor=(base*mount(0.)).inverse();
+    Cloud raw;
+    for(int a=-13;a<=13;++a) for(int b=-13;b<=13;++b){
+      auto add=[&](V3 p){raw.push_back((sensor*p).cast<float>());};
+      add({.08*a,.08*b,-.22});
+      if(!flat){
+        add({.08*a,-1.43,.08*b+.85});
+        add({1.65,.08*a,.08*b+.85});
+      }
+    }
+    return raw;
+  };
+  const auto before=scan(0.,0.);
+  auto check=[&](const Cloud& after,double gyro){
+    return Estimator::sameStation(before,mount(0.),after,mount(0.),rz(gyro));
+  };
+  EXPECT_TRUE(check(scan(.012,.01),.011));
+  EXPECT_FALSE(check(before,0.));
+  EXPECT_FALSE(check(scan(.14,.01),.01));
+  EXPECT_FALSE(check(scan(.001,.03),0.));
+  EXPECT_FALSE(check(scan(.001,.05),.05));
+  EXPECT_FALSE(check(scan(.001,.01,true),.01));
+  EXPECT_FALSE(check({},0.));
+}
+
+TEST(GapContinuity, ExposureSlicesUseOnlyMeasuredPointTimes){
+  Cloud cloud{{3,0,0},{2,0,0},{4,0,0},{1,0,0},{.4,0,0}};
+  std::vector<float> times{.048f,-.041f,.019f,-.003f,-.05f};
+  const auto edges=ExposureEdges::split(cloud,times);
+  EXPECT_EQ(edges.early,Cloud({cloud[1]}));
+  EXPECT_EQ(edges.late,Cloud({cloud[0]}));
+  EXPECT_TRUE(ExposureEdges::split(cloud,{}).late.empty());
+  times[2]=.08;
+  EXPECT_TRUE(ExposureEdges::split(cloud,times).early.empty());
+  times[2]=NAN;
+  EXPECT_TRUE(ExposureEdges::split(cloud,times).late.empty());
+}
+TEST(GapContinuity, RequiresADistinctLevelMapFitOnBothSidesOfEachGap){
+  const Pose origin{V3(-2.,-1.,.39),rz(-1.3)};
+  const Pose stopped{V3(-2.,-.20,.39),rz(-.45)};
+  SearchResult hit;
+  hit.best={stopped*mount(.3),.92,.85,.017,.052,900};
+  hit.alternative=.66;
+  GapContinuity checks;
+  EXPECT_FALSE(checks.append(10.,origin,10.45,hit,.3));
+  EXPECT_FALSE(checks.append(10.,origin,11.56,hit,.3));
+  EXPECT_FALSE(checks.horizon(10.,origin,11.8));
+  ASSERT_TRUE(checks.append(10.,origin,11.,hit,.3));
+  auto bad=hit;
+  bad.symmetric=true;
+  EXPECT_FALSE(checks.append(10.,origin,11.2,bad,.3));
+  bad=hit;bad.alternative=.81;
+  EXPECT_FALSE(checks.append(10.,origin,11.2,bad,.3));
+  bad=hit;bad.best.weak_direction=.006;
+  EXPECT_FALSE(checks.append(10.,origin,11.2,bad,.3));
+  bad=hit;bad.best.pose.p.x()+=.12;
+  EXPECT_FALSE(checks.append(10.,origin,11.2,bad,.3));
+  EXPECT_FALSE(checks.append(10.,origin,12.65,hit,.3));
+  EXPECT_FALSE(checks.append(10.1,origin,11.4,hit,.3));
+  for(double t:{11.3,11.6,11.9,12.2,13.7,14.,14.3,14.6})
+    ASSERT_TRUE(checks.append(10.,origin,t,hit,.3));
+  EXPECT_FALSE(checks.horizon(10.,origin,15.));
+  ASSERT_TRUE(checks.append(10.,origin,14.9,hit,.3));
+  ASSERT_TRUE(checks.horizon(10.,origin,15.8));
+  EXPECT_NEAR(*checks.horizon(10.,origin,15.8),1.+.9/3.65,1.e-9);
+  EXPECT_FALSE(checks.horizon(10.,origin,16.2));
+  EXPECT_FALSE(checks.horizon(11.,origin,15.8));
+  EXPECT_TRUE(checks.corroborates(stopped));
+  EXPECT_FALSE(checks.corroborates(origin));
+  EXPECT_FALSE(checks.corroborates({stopped.p,rz(.50)}));
+}
+
+TEST(GapContinuity, BothFreshSearchesRequireReachabilityFromTheLastCheckedView){
+  const Pose origin{{-2.285,-.087,.39},rz(-.079)};
+  const Pose stopped{{-2.723,1.094,.39},rz(.12)};
+  const V2 centre(-.025,1.64);
+  SearchResult hit;
+  hit.best={stopped*mount(.3),.99,.89,.012,.041,900};
+  hit.alternative=.63;
+  GapContinuity checks;
+  for(int i=0;i<12;++i)
+    ASSERT_TRUE(checks.append(0.,origin,1.+.4*i,hit,.3));
+  const double t=6.45;
+  const auto age=checks.horizon(0.,origin,t);
+  ASSERT_TRUE(age);
+  auto reach=Reach::afterLoss(*age);
+  const HeadingWindow full{origin.heading(),kPi};
+  ASSERT_TRUE(reach.admitsTwin(centre,origin,stopped,full));
+  checks.intersect(reach,.1,origin,t);
+  EXPECT_TRUE(reach.admitsTwin(centre,origin,stopped,full));
+  checks.intersect(reach,0.,origin,t+.25);
+  EXPECT_TRUE(reach.admitsTwin(centre,origin,stopped,full));
+  checks.intersect(reach,0.,origin,t);
+  EXPECT_FALSE(reach.admitsTwin(centre,origin,stopped,full));
+  EXPECT_TRUE(reach.possibleFromCheck(stopped.xy()));
+  EXPECT_FALSE(reach.possibleFromCheck(2.*centre-stopped.xy()));
+  EXPECT_TRUE(reach.admitsTwin(centre,origin,Pose{{-1.,1.,.39},rz(.12)},full));
+  EXPECT_NEAR(reach.last_radius,.14+3.65*1.15+.35,1.e-9);
+}
+
+TEST(GapContinuity, PlaneOnlySeedsAGlobalSearchAndRejectsConcentratedReturns){
+  const Q tilt=Q(Eigen::AngleAxisd(.14,V3::UnitX()));
+  const auto to_sensor=(Pose{V3::Zero(),rz(.38)*tilt}*mount(-.92)).inverse();
+  Cloud patch;
+  for(int i=-18;i<=18;++i) for(int j=-14;j<=14;++j)
+    patch.push_back((to_sensor*V3(2.6+.09*i,.09*j,-.31)).cast<float>());
+  const auto seed=exposureLevel(patch,-.92);
+  ASSERT_TRUE(seed);
+  EXPECT_LT(tilt.angularDistance(*seed),.005);
+  EXPECT_FALSE(exposureLevel(patch,NAN));
+  patch[45].x()=NAN;
+  EXPECT_FALSE(exposureLevel(patch,-.92));
+  EXPECT_FALSE(exposureLevel(Cloud(900,patch.back()),-.92));
+  EXPECT_FALSE(exposureLevel({},0.));
+}
+
+TEST(GapContinuity, InclinedViewsRequireAgreementAndAQuietTail){
+  const Pose origin{V3(-2.2,-4.2,.28),rz(.17)};
+  const Q tilt=Q(Eigen::AngleAxisd(.14,V3::UnitX()));
+  const auto fit=[&](double yaw){
+    const Pose stopped{V3(-2.2,-3.78,.31),rz(yaw)*tilt};
+    SearchResult hit;
+    hit.best={stopped*mount(.25),.96,.93,.014,.048,950};
+    hit.alternative=.61;
+    return hit;
+  };
+  GapContinuity checks;
+  EXPECT_FALSE(checks.append(10.,origin,11.,fit(.50),.25));
+  EXPECT_FALSE(checks.append(10.,origin,11.,fit(.50),.25,Q::Identity()));
+  ASSERT_TRUE(checks.append(10.,origin,11.,fit(.50),.25,tilt));
+  EXPECT_TRUE(checks.inclined());
+  EXPECT_FALSE(checks.append(10.,origin,11.2,fit(-.5),.25,tilt));
+  ASSERT_TRUE(checks.append(10.,origin,11.3,fit(.34),.25,tilt));
+  EXPECT_FALSE(checks.append(10.,origin,13.7,fit(-.12),.25,tilt));
+  for(int i=0;i<10;++i)
+    ASSERT_TRUE(checks.append(10.,origin,13.4+i*.31,fit(-.12),.25,tilt));
+  EXPECT_FALSE(checks.horizon(10.,origin,16.3));
+  ASSERT_TRUE(checks.append(10.,origin,16.5,fit(-.12),.25,tilt));
+  EXPECT_TRUE(checks.horizon(10.,origin,17.5));
+  EXPECT_FALSE(checks.horizon(10.,origin,17.8));
+}
+TEST(GapContinuity, LevelYawDriftRestartsTheQuietPeriodOnlyWithStrongEvidence){
+  Pose origin{V3(-2.4,2.9,.39),rz(-1.1)};
+  SearchResult hit;
+  hit.best={origin*mount(.1),.98,.92,.012,.046,800};
+  hit.support.sectors=19;
+  hit.alternative=.64;
+  GapContinuity checks;
+  for(int i=0;i<=12;++i){
+    hit.best.pose=Pose{origin.p,rz(-1.1+.015*i)}*mount(.1);
+    ASSERT_TRUE(checks.append(10.,origin,11.+.25*i,hit,.1));
+  }
+  EXPECT_FALSE(checks.horizon(10.,origin,14.2));
+  auto jump=hit;
+  jump.best.pose=Pose{origin.p,rz(-.70)}*mount(.1);
+  EXPECT_FALSE(checks.append(10.,origin,14.3,jump,.1));
+  jump.best.pose=Pose{origin.p,rz(-.88)}*mount(.1);
+  jump.best.weak_direction=.025;
+  EXPECT_FALSE(checks.append(10.,origin,14.3,jump,.1));
+  for(int i=1;i<=9;++i)
+    ASSERT_TRUE(checks.append(10.,origin,14.+.3*i,hit,.1));
+  EXPECT_TRUE(checks.horizon(10.,origin,17.2));
+}
+
+TEST(BrakingViews, DenseReciprocalFitNeedsBothWallDirectionsAndBoundedClosure){
+  PairMatch first,back;
+  first.pairs=1890; first.support=.63; first.residual=.011; first.planar=.027;
+  back=first;back.planar=.031;
+  Pose loop{V3(.004,.001,.002),rz(.001)};
+  auto accepts=[&](){return BrakingViews::reciprocal(first,3000,back,2800,loop);};
+  EXPECT_TRUE(accepts());
+  EXPECT_FALSE(BrakingViews::reciprocal(first,2200,back,2800,loop));
+  EXPECT_FALSE(BrakingViews::reciprocal(first,3000,back,2000,loop));
+  back.planar=.020; EXPECT_FALSE(accepts());
+  back=first;back.pairs=900; EXPECT_FALSE(accepts());
+  back=first;back.residual=.014; EXPECT_FALSE(accepts());
+  back=first;first.support=.57; EXPECT_FALSE(accepts());
+  first=back;loop.p.x()=.011; EXPECT_FALSE(accepts());
+  loop.p.setZero();loop.q=rz(.005); EXPECT_FALSE(accepts());
+}
+
+TEST(BrakingViews, HorizontalFitRejectsUnobservedAndNoisyDirections){
+  PairMatch m;
+  m.support=.7;m.planar=.016;m.residual=.014;m.pairs=1100;
+  EXPECT_FALSE(BrakingViews::constrained(m));
+  m.horizontal_info=9.;
+  EXPECT_TRUE(BrakingViews::constrained(m));
+  m.residual=.0155;
+  EXPECT_FALSE(BrakingViews::constrained(m));
+  m.residual=.002;
+  m.horizontal_info=6.;
+  EXPECT_FALSE(BrakingViews::constrained(m));
+  m.horizontal_info=100.;
+  m.planar=.003;
+  EXPECT_FALSE(BrakingViews::constrained(m));
+}
+
+TEST(StopWindow, ZeroNetTravelDoesNotAuthorizeAnOscillatingBrake){
+  std::array<V2,11> velocity;
+  velocity.fill(V2(.003,-.001));
+  EXPECT_TRUE(StopWindow::steady(velocity));
+  EXPECT_FALSE(StopWindow::steady(std::span(velocity).first(10)));
+  velocity[4].x()+=.004;
+  velocity[5].x()-=.004;
+  EXPECT_FALSE(StopWindow::steady(velocity));
+  for(int i=0;i<11;++i) velocity[i]=V2(.002*(i-5),0.);
+  EXPECT_FALSE(StopWindow::steady(velocity));
+  velocity.fill(V2::Zero());velocity[8].y()=NAN;
+  EXPECT_FALSE(StopWindow::steady(velocity));
+}
+
+TEST(StopWindow, RequiresDistinctStationaryViewsOnBothAxesAndContinuousExposure){
+  for(int trial=0;trial<7;++trial){
+    StopWindow window;
+    for(int i=0;i<12;++i){
+      const double speed=trial==1?.032:trial==6?.006:0.;
+      // The estimated pose is deliberately frozen on the slipping trial.
+      // A map registration cannot manufacture a stationary observation.
+      const Pose base{V3(.1*speed*i,0.,0.),Q::Identity()};
+      const Pose veto{V3(0.,trial==5?.004*i:0.,0.),Q::Identity()};
+      const Pose arm=mount(trial==4?0.:.001*std::sin(i));
+      const auto sensor=(base*arm).inverse();
+      Cloud cloud;
+      auto add=[&](V3 p){cloud.push_back((sensor*p).cast<float>());};
+      const double shift=trial==4?0.:.0002*i;
+      for(int a=-17;a<=17;++a) for(int b=-12;b<=12;++b){
+        add({.072*a+shift,.072*b,-.08});
+        if(trial==2) continue;
+        add({.072*a+shift,-1.45,.072*b+.90});
+        add({1.65,.072*a,.072*b+.90+shift});
+      }
+      window.push(.1*i+(trial==3 && i>5?.10:0.),veto,arm,cloud);
+      if(i<11){EXPECT_FALSE(window.velocity());}
+    }
+    const auto velocity=window.velocity();
+    if(trial==0 || trial==6){
+      ASSERT_TRUE(velocity)<<trial;
+      EXPECT_NEAR(velocity->x(),trial==6?.006:0.,.002);
+      EXPECT_NEAR(velocity->y(),0.,.002);
+    }else EXPECT_FALSE(velocity)<<trial;
+    window.clear();
+    EXPECT_FALSE(window.velocity());
+  }
+}
+
+TEST(BrakingViews, CoastingNeedsAStableTailAndReciprocalFreshOverlap){
+  const auto scan=[](double x,double turn,bool only_floor=false){
+    const Pose base{V3(x,0.,0.),rz(turn)};
+    const auto sensor=(base*mount(0.)).inverse();
+    Cloud cloud;
+    auto add=[&](V3 p){cloud.push_back((sensor*p).cast<float>());};
+    for(int a=-16;a<=16;++a) for(int b=-16;b<=16;++b){
+      add({.075*a,.075*b,-.23});
+      if(only_floor) continue;
+      add({.075*a,-1.45,.075*b+.85});
+      add({1.65,.075*a,.075*b+.85});
+    }
+    return cloud;
+  };
+  for(int scenario:{0,1,2,3,4}){
+    BrakingViews sequence;
+    for(int i=0;i<=21;++i){
+      if(scenario==3 && i>=7 && i<=15) continue;
+      const double x=scenario==1?.009*i:scenario==2?.026*i:.091*(1.-std::exp(-.39*i));
+      sequence.add(1.,2.2+.25*i,0.,scan(x,.005*i,scenario==4));
+    }
+    const auto bound=sequence.unobserved(1.,7.8,0.,scan(.092,.110));
+    if(scenario==0){
+      ASSERT_TRUE(bound) << sequence.count()<<" "<<sequence.settled();
+      EXPECT_NEAR(*bound,1.2+.35+.20,1.e-6);
+      EXPECT_FALSE(sequence.unobserved(1.,7.8,0.,scan(.175,.12)));
+      EXPECT_FALSE(sequence.unobserved(1.,7.8,0.,scan(.092,.110,true)));
+      EXPECT_FALSE(sequence.unobserved(1.,8.9,0.,scan(.092,.110)));
+    } else {
+      EXPECT_FALSE(bound) << scenario;
+    }
+  }
+  BrakingViews late,ordinary;
+  for(int i=0;i<16;++i){
+    auto frame=scan(.0005*i,.0003*i);
+    ordinary.add(1.,5.+.25*i,0.,frame);
+    late.add(1.,5.+.25*i,0.,frame,true);
+  }
+  EXPECT_EQ(ordinary.count(),0);
+  ASSERT_TRUE(late.late(1.));
+  EXPECT_FALSE(late.unobserved(1.,9.1,0.,scan(.007,.005)));
+  auto bound=late.unobserved(1.,9.1,0.,scan(.007,.005),true);
+  ASSERT_TRUE(bound);
+  EXPECT_NEAR(*bound,4.+.35+.20,1.e-6);
+  EXPECT_FALSE(late.unobserved(1.,9.1,0.,scan(.07,.005),true));
+}
 
 TEST(Correlation, DiscretizationAndBounds){
   auto w=hall();auto& v=w.volume;
@@ -730,6 +2383,35 @@ TEST(Correlation, DiscretizationAndBounds){
   const auto scores=cpu.run(v,{{0,0,0},{1,0,0}},{{0,0,0},{0,1,0},{0,0,0},{-1,0,0}},2);
   EXPECT_EQ(scores,(std::vector<int>{58,128,41,169}));
   EXPECT_THROW(cpu.run(v,{},{{1,2,3}},1),std::invalid_argument);
+}
+TEST(Correlation, BatchedRowsMatchScalarScoresIncludingClippedOddOffsetsAndTies){
+  Volume v;
+  v.dims={89,7,5};
+  v.scores.resize(v.dims.prod());
+  for(size_t i=0;i<v.scores.size();++i) v.scores[i]=uint8_t(101*i+71);
+  std::vector<Correlation::Voxel> bases,rays;
+  for(int z:{0,2,4}) for(int y:{0,3,6}){
+    for(int x=0;x<89;x+=2)
+      if(x!=18 && x!=20 && (x<42 || x>62)) bases.push_back({x,y,z});
+    for(int x:{3,5,5,4,6,11,13,15,40,86,87}) bases.push_back({x,y,z});
+  }
+  constexpr int headings=7,points=384;
+  for(int k=0;k<headings;++k) for(int j=0;j<points;++j)
+    rays.push_back({(3*k+5*j)%201-100,(k+11*j)%15-7,(17*k+9*j)%13-6});
+  Correlation cpu(false);
+  const auto scores=cpu.run(v,bases,rays,headings);
+  ASSERT_EQ(scores.size(),headings*bases.size());
+  for(int k=0;k<headings;++k) for(size_t i=0;i<bases.size();++i){
+    const auto p=bases[i];
+    int sum=0;
+    for(int j=k*points;j<(k+1)*points;++j){
+      const auto r=rays[j];
+      const int x=p.x+r.x,y=p.y+r.y,z=p.z+r.z;
+      if(x>=0 && x<89 && y>=0 && y<7 && z>=0 && z<5)
+        sum+=v.scores[x+89*(y+7*z)];
+    }
+    ASSERT_EQ(scores[k*bases.size()+i],sum);
+  }
 }
 TEST(Planner, StraightCruiseSkipsSearchOnlyAcrossAnOpenUnreservedChord){
   auto w=hall();
@@ -846,6 +2528,61 @@ TEST(Planner, WalkingTablesPreserveCostsWithDetoursAndTransientReservations){
   }
   EXPECT_LT(accelerated,baseline);
 }
+TEST(Planner, TemporaryPortalClosureDoesNotProveAnIsolatedGoal){
+  auto w=hall(true);
+  w.mode="adapted";
+  PlannerConfig cfg;cfg.field_grade=true;
+  Planner planner(w,cfg);
+  const V2 a(-3.,0.),b(2.,0.);
+  ASSERT_TRUE(planner.plan(a,b,{},0.).valid());
+  const auto unavailable=planner.plan(a,b,{},0.,0);
+  EXPECT_FALSE(unavailable.valid());
+  EXPECT_FALSE(unavailable.disconnected);
+}
+
+TEST(Navigation, OnlyConfirmedStaticIslandsAbortAndAllowTheNextGoal){
+  auto w=hall();w.mode="adapted";
+  for(int i=0;i<int(w.terrain.size());++i)
+    if(std::abs(w.center(i).x())<.15) w.terrain[i].blocked=1;
+  w.distances();
+  for(int trial=0;trial<4;++trial){
+    PlannerConfig cfg;cfg.field_grade=trial!=1;
+    Navigator nav(w,cfg);
+    nav.fixedMap(trial!=2);
+    Gimbal g;
+    g.connected=g.want_upright=true;
+    g.joints.roll=kPi/2;
+    Perception scene(w);
+    auto m=stationary({-2.,0.});
+    ASSERT_TRUE(nav.accept({{2.,0.},0.},1.));
+    bool rejected=false;
+    for(int i=0;i<90;++i){
+      m.t=g.joints.t=1.+i*.02;
+      scene.stamp=1.+(i/5)*.10;
+      if(trial==3 && i%23==0) nav.hold();
+      const auto cmd=nav.update(m,scene,g,m.t);
+      EXPECT_FALSE(cmd.success);
+      if(!trial){
+        EXPECT_TRUE(cmd.world.isZero());
+        EXPECT_EQ(cmd.yaw_rate,0.);
+      }
+      if(cmd.abort){
+        EXPECT_GE(m.t,1.80);
+        EXPECT_EQ(nav.detail(),"NO_STATIC_ROUTE");
+        rejected=true;
+        break;
+      }
+    }
+    EXPECT_EQ(rejected,trial==0)<<trial;
+    if(rejected){
+      ASSERT_TRUE(nav.accept({{-1.,.2},0.},3.));
+      m.t=g.joints.t=scene.stamp=3.;
+      EXPECT_FALSE(nav.update(m,scene,g,m.t).abort);
+      EXPECT_TRUE(nav.plan().valid());
+    }
+  }
+}
+
 TEST(Planner, WalkingTablesResetWhenTheMapOrConnectivityChanges){
   auto w=hall(true);
   w.mode="adapted";
@@ -1420,6 +3157,37 @@ TEST(Planner, ObliqueArrivalMergesOnOpenFloorBeforeTheTightAxialStrip){
   }
 }
 
+TEST(Planner, FieldExitBendsOnlyBeyondTheAxialStrip){
+  for(double sign:{-1.,1.}) for(double bank:{0.,-.215,.215}){
+    SCOPED_TRACE(sign);
+    SCOPED_TRACE(bank);
+    auto w=axialAisle();
+    if(bank) w.terrain[w.cell({-1.35,bank})].slope=.09;
+    w.distances();
+    PlannerConfig cfg;
+    cfg.field_grade=true;
+    Planner planner(w,cfg);
+    ASSERT_EQ(planner.links().size(),2u);
+    const auto& gate=planner.links().front();
+    const V2 target(3.44,sign*1.98);
+    const auto trip=planner.plan(gate.exit,target,{},1.);
+    ASSERT_TRUE(trip.valid());
+    ASSERT_EQ(trip.lane.has_value(),bank==0.);
+    if(bank) continue;
+    EXPECT_FALSE(trip.lane->incoming);
+    EXPECT_GT(trip.lane->length,1.60);
+    EXPECT_LT((trip.points.back().p-target).norm(),1.e-6);
+    V2 last=gate.exit;
+    for(const auto& x:trip.points){
+      if(x.s<trip.lane->length) {EXPECT_NEAR(x.p.y(),gate.exit.y(),.001);}
+      EXPECT_TRUE(planner.spinSegment(last,x.p));
+      last=x.p;
+    }
+    cfg.field_grade=false;
+    EXPECT_FALSE(Planner(w,cfg).plan(gate.exit,target,{},1.).lane);
+  }
+}
+
 TEST(Planner, ObservationCostAppliesToSustainedNarrowAislesOnly){
   for(bool enclosed:{false,true}){
     auto w=hall();
@@ -1525,6 +3293,147 @@ TEST(Planner, OnlyTheConfinedExitPaysForASeparateObservationStep){
   EXPECT_NEAR(route.estimate,4.,.00005);
 }
 
+TEST(Planner, FieldClimbReappliesToeLimitAfterAnIsolatedBank){
+  auto w=hall(true);
+  auto& gate=w.gates.front();
+  gate.minus_wall=1.55;
+  gate.plus_wall=1.30;
+  for(int i=0;i<w.w*w.h;++i){
+    const auto p=w.center(i);
+    auto& ground=w.terrain[i];
+    ground.z=std::clamp(.20*p.x(),0.,.20);
+    if(p.x()>0. && p.x()<1.) ground.slope=.20;
+    if(p.y()>.15 && p.x()<-1.15 && p.x()>-1.45) ground.slope=.09;
+  }
+  PlannerConfig cfg;
+  Planner normal(w,cfg);
+  cfg.field_grade=true;
+  Planner field(w,cfg);
+  ASSERT_EQ(field.links().size(),2u);
+  ASSERT_EQ(normal.links().size(),2u);
+  for(size_t j=0;j<2;++j){
+    const auto& edge=field.links()[j];
+    const auto& ref=normal.links()[j];
+    if(edge.dir().x()<0.){
+      EXPECT_EQ(edge.limits,ref.limits);
+      continue;
+    }
+    EXPECT_GT(ref.speed(edge.exit.x()+.25),1.);
+    EXPECT_LE(edge.speed(edge.exit.x()+.25),.711);
+    EXPECT_GT(edge.travel_time,ref.travel_time);
+    ASSERT_EQ(edge.limits.size(),ref.limits.size());
+    for(size_t k=0;k<edge.limits.size();++k) EXPECT_LE(edge.limits[k],ref.limits[k]);
+  }
+}
+
+TEST(Planner, SurveyedGradientSpikeNeedsIndependentHeightSupport){
+  auto w=hall(true);
+  w.mode="adapted";
+  w.gates.front().minus_wall=w.gates.front().plus_wall=1.65;
+  for(int i=0;i<w.w*w.h;++i){
+    const double x=w.center(i).x();
+    w.terrain[i].z=std::clamp(.10+.20*x,0.,.20);
+    w.terrain[i].slope=std::abs(x)<.5?.20:0.;
+  }
+  PlannerConfig cfg;
+  cfg.field_grade=true;
+  auto approach=[&](){
+    Planner p(w,cfg);
+    for(const auto& edge:p.links()) if(edge.dir().x()>0.) return edge.limits.back();
+    return -1.;
+  };
+  const int spike=w.cell({0.,-.215}),neighbour=w.cell({.05,-.215});
+  const double clear=approach();
+  ASSERT_GT(clear,1.);
+  w.terrain[spike].slope=.251;
+  EXPECT_EQ(approach(),clear);
+  w.terrain[neighbour].slope=.25;
+  EXPECT_LT(approach(),clear);
+  w.terrain[neighbour].slope=.20;
+  w.terrain[spike].z+=.025;
+  EXPECT_LT(approach(),clear);
+  w.terrain[spike].z-=.025;
+  w.terrain[spike].slope=.30;
+  EXPECT_LT(approach(),clear);
+  w.terrain[spike].slope=.251;
+  cfg.field_grade=false;
+  EXPECT_LT(approach(),clear);
+}
+
+TEST(Planner, FieldShallowRampSeparatesTyreImpactsAndRetainsLevelCruise){
+  auto w=hall(true);
+  w.gates.front().minus_wall=1.65;
+  w.gates.front().plus_wall=1.65;
+  for(int i=0;i<w.w*w.h;++i){
+    const double x=w.center(i).x();
+    w.terrain[i].z=std::clamp(.05-.20*x,0.,.20);
+    w.terrain[i].slope=(x>-.75 && x<.25)?.20:0.;
+  }
+  PlannerConfig cfg;
+  cfg.drive_delay=.015;
+  Planner baseline(w,cfg);
+  cfg.field_grade=true;
+  Planner field(w,cfg);
+  ASSERT_EQ(field.links().size(),2u);
+  ASSERT_EQ(baseline.links().size(),2u);
+  for(size_t i=0;i<2;++i){
+    const auto& edge=field.links()[i];
+    const double entry=std::abs(edge.exit.x());
+    const auto& previous=baseline.links()[i];
+    ASSERT_EQ(edge.limits.size(),previous.limits.size());
+    for(size_t k=0;k<edge.limits.size();++k) EXPECT_LE(edge.limits[k],previous.limits[k]+1.e-10);
+    if(edge.dir().x()<0.){
+      EXPECT_LE(edge.speed(entry+.45),.611);
+      EXPECT_LE(edge.speed(entry+.04),.761);
+    }else{
+      EXPECT_LE(edge.speed(entry-.04),.551);
+      EXPECT_LE(edge.speed(entry-.45),.406);
+      EXPECT_GT(edge.speed(entry-1.1),.80);
+    }
+  }
+}
+
+TEST(PassageControl, FollowRisingProfileOnlyAfterRearAxleLanding){
+  Passage p;
+  p.spacing=.05;
+  p.limits.resize(41,1.27);
+  for(int i=17;i<=40;++i) p.limits[i]=std::max(.405,1.27-.08*(i-17));
+  const double limit=p.speed(1.20);
+  EXPECT_DOUBLE_EQ(p.recover(1.20,.62,limit,.015),limit);
+  p.level_runout=1.30;
+  EXPECT_GT(p.recover(1.20,.62,limit,.015),limit);
+  EXPECT_LE(p.recover(1.20,.62,limit,.015),p.speed(1.10));
+  EXPECT_DOUBLE_EQ(p.recover(1.20,.62,limit,.04),limit);
+  EXPECT_DOUBLE_EQ(p.recover(1.20,.80,limit,.015),limit);
+  EXPECT_DOUBLE_EQ(p.recover(1.20,.62,limit-.03,.015),limit-.03);
+  EXPECT_DOUBLE_EQ(p.recover(1.35,.30,p.speed(1.35),.015),p.speed(1.35));
+  p.limits[22]=.34;
+  EXPECT_DOUBLE_EQ(p.recover(1.20,.62,limit,.015),limit);
+}
+
+TEST(PassageControl, RelievesOnlySmallLoadedYawErrorsDuringPitchRise){
+  for(double s:{1.,-1.}){
+    const double u=.72*s, error=.030*s;
+    EXPECT_NEAR(gradeYaw(u,error,0.,.235,.42),.18*s,1.e-9);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,0.,.202,.42),u);
+    EXPECT_NEAR(gradeYaw(u,error,0.,.202,.42,.195),.18*s,1.e-9);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,0.,.202,.42,.28),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,0.,.162,.32,.195),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,0.,.198,.09,.195),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,-.25*s,.20,.33,.195),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(-u,error,0.,.20,.33,.195),-u);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,0.,.202,-.42),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,.42*s,.202,.42),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,0.,-.235,.42),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,0.,.235,-.42),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,0.,.235,0.),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,.6*s,.235,.42),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,.060*s,0.,.235,.42),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(u,error,-.38*s,.235,.42),u);
+    EXPECT_DOUBLE_EQ(gradeYaw(-u,error,0.,.235,.42),-u);
+  }
+}
+
 TEST(Planner, PassageTimingUsesTheSameLimitsInBothDirections){
   auto w=hall(true);
   auto& gate=w.gates.front();
@@ -1590,6 +3499,44 @@ TEST(Planner, DescendingFrontAxleBrakesBeforeTheLastSteepCell){
   }
 }
 
+TEST(Planner, DelayedSteeringReservesBothAxlesAtASteepUphillToe){
+  for(double sign:{-1.,1.}){
+    auto w=hall(true);
+    w.gates.front().minus_wall=1.3;
+    w.gates.front().plus_wall=1.3;
+    for(int i=0;i<w.w*w.h;++i){
+      const double x=sign*w.center(i).x();
+      w.terrain[i].z=std::clamp(.12+.27*x,0.,.24);
+      w.terrain[i].slope=std::abs(x)<.45?.27:0.;
+    }
+    PlannerConfig cfg;
+    Planner nominal(w,cfg);
+    cfg.drive_delay=.015;
+    Planner delayed(w,cfg);
+    cfg.drive_delay=.040;
+    Planner slow(w,cfg);
+    ASSERT_EQ(delayed.links().size(),2u);
+    ASSERT_EQ(nominal.links().size(),delayed.links().size());
+    ASSERT_EQ(slow.links().size(),delayed.links().size());
+    for(size_t i=0;i<delayed.links().size();++i){
+      const auto& lane=delayed.links()[i];
+      const auto& base=nominal.links()[i];
+      if(lane.dir().x()*sign<0.){
+        EXPECT_EQ(lane.limits,base.limits);
+        continue;
+      }
+      for(double centre:{-.67,-.23}){
+        const double remaining=sign*lane.exit.x()-centre;
+        EXPECT_GT(base.speed(remaining),.81);
+        EXPECT_NEAR(lane.speed(remaining),.218/(.218/.84+.015),1.e-6);
+        EXPECT_NEAR(slow.links()[i].speed(remaining),.218/(.218/.84+.040),1.e-6);
+      }
+      EXPECT_GT(lane.travel_time,base.travel_time);
+      EXPECT_DOUBLE_EQ(lane.speed(.1),base.speed(.1));
+    }
+  }
+}
+
 TEST(Planner, OnlyAConfirmedShallowAscentUsesTheClimbProfile){
   auto w=hall(true);
   auto& gate=w.gates.front();
@@ -1601,6 +3548,12 @@ TEST(Planner, OnlyAConfirmedShallowAscentUsesTheClimbProfile){
   }
   Planner p(w,{});
   ASSERT_EQ(p.links().size(),2u);
+  PlannerConfig delayed_cfg;
+  delayed_cfg.drive_delay=.015;
+  Planner delayed(w,delayed_cfg);
+  ASSERT_EQ(delayed.links().size(),p.links().size());
+  for(size_t i=0;i<p.links().size();++i)
+    EXPECT_EQ(delayed.links()[i].limits,p.links()[i].limits);
   for(const auto& edge:p.links()){
     const double speed=edge.speed(std::abs(edge.exit.x()));
     if(edge.dir().x()>0){
@@ -1616,7 +3569,21 @@ TEST(Planner, OnlyAConfirmedShallowAscentUsesTheClimbProfile){
   w.terrain[w.cell({.10,.215})].slope=.29;
   Planner steep(w,{});
   ASSERT_EQ(steep.links().size(),2u);
-  for(const auto& edge:steep.links()) EXPECT_LE(edge.speed(std::abs(edge.exit.x())),.85);
+  for(size_t i=0;i<steep.links().size();++i){
+    const auto& edge=steep.links()[i];
+    EXPECT_LE(edge.speed(std::abs(edge.exit.x())),.85);
+    EXPECT_NEAR(edge.grade_cost,p.links()[i].grade_cost,1.e-6);
+  }
+  // A steep feature on both wheel tracks should affect path selection
+  // even when the centreline elevations have not changed.
+  for(int i=0;i<w.w*w.h;++i){
+    const auto at=w.center(i);
+    if(std::abs(at.x())<.32 && std::abs(at.y())>.15) w.terrain[i].slope=.28;
+  }
+  Planner confirmed(w,{});
+  ASSERT_EQ(confirmed.links().size(),2u);
+  for(size_t i=0;i<confirmed.links().size();++i)
+    EXPECT_GT(confirmed.links()[i].grade_cost,p.links()[i].grade_cost+.40);
 }
 
 TEST(Planner, RearAxleLandingIsProtectedInBothDirections){
@@ -1661,6 +3628,81 @@ TEST(Planner, AShortSteepLandingBrakesBeforeTheTrailingAxleRecontacts){
       }
     }
   }
+}
+
+TEST(Planner, DownhillLandingLimitChangesOnlyTheDescendingLink){
+  for(double sign:{-1.,1.}){
+    auto w=hall(true);
+    for(int i=0;i<w.w*w.h;++i){
+      const double x=sign*w.center(i).x();
+      w.terrain[i].z=std::clamp(.15-.27*x,0.,.20);
+      w.terrain[i].slope=x>-.19 && x<.56?.27:0.;
+    }
+    PlannerConfig cfg;cfg.drive_delay=.015;
+    Planner original(w,cfg);
+    cfg.landing_limit=.50;
+    Planner limited(w,cfg);
+    ASSERT_EQ(original.links().size(),2u);
+    ASSERT_EQ(limited.links().size(),2u);
+    for(size_t i=0;i<2;++i){
+      const auto& prior=original.links()[i];
+      const auto& edge=limited.links()[i];
+      ASSERT_EQ(edge.limits.size(),prior.limits.size());
+      if(sign*edge.dir().x()<0.){
+        EXPECT_EQ(edge.limits,prior.limits);
+        continue;
+      }
+      for(size_t j=0;j<edge.limits.size();++j) EXPECT_LE(edge.limits[j],prior.limits[j]);
+      EXPECT_LE(edge.speed(.64),.50);
+      EXPECT_GT(edge.travel_time,prior.travel_time);
+      EXPECT_LE(edge.speed(.13),.37);
+    }
+  }
+}
+
+TEST(Planner, KeepOriginalGoalAndReservationsWhenApproachingADistantQueue){
+  auto w=hall();w.mode="adapted";
+  PlannerConfig cfg;
+  const V2 start(-2.8,0.),goal(2.,0.);
+  Track car{6,8,goal,V2::Zero(),.43,4.,3.};
+  for(bool field:{false,true}){
+    cfg.field_grade=field;
+    Planner planner(w,cfg);
+    auto approach=[&](V2 from){return planner.busyApproach(from,goal,{car},4.,-1,0.,0.,0.);};
+    EXPECT_EQ(planner.plan(start,goal,{car},4.).error,"GOAL_OCCUPIED");
+    auto hold=approach(start);
+    ASSERT_EQ(field,hold.valid());
+    if(field){
+      ASSERT_TRUE(hold.yielding);
+      EXPECT_FALSE(hold.crossing);
+      EXPECT_GT((hold.points.back().p-start).norm(),1.);
+      EXPECT_GT((hold.points.back().p-goal).norm(),1.32);
+      EXPECT_FALSE(approach(hold.points.back().p).valid());
+      EXPECT_EQ(planner.plan(start,goal,{car},4.).error,"GOAL_OCCUPIED");
+      EXPECT_TRUE(planner.plan(start,goal,{},4.).valid());
+    }
+  }
+}
+
+TEST(Planner, ARemoteQueueCannotOpenAReservedGateOrItsExit){
+  auto w=hall(true);w.mode="adapted";
+  PlannerConfig cfg;cfg.field_grade=true;
+  Planner planner(w,cfg);
+  const V2 from(-2.8,0.),to(3.35,0.);
+  Track car{2,9,to,V2::Zero(),.46,4.,3.};
+  auto candidate=[&](const std::vector<Track>& tracks){
+    return planner.busyApproach(from,to,tracks,4.1,-1,0.,0.,2.);
+  };
+  auto waiting=candidate({car});
+  ASSERT_TRUE(waiting.valid());
+  ASSERT_TRUE(waiting.crossing);
+  EXPECT_LT(waiting.points.back().p.x(),0.);
+  const auto portal=*waiting.crossing;
+  for(const V2& block:std::array<V2,3>{portal.entry,V2::Zero(),portal.exit}){
+    Track other{3,8,block,V2::Zero(),.42,4.,3.};
+    EXPECT_FALSE(candidate({car,other}).valid());
+  }
+  EXPECT_EQ(planner.plan(from,to,{car},4.1).error,"GOAL_OCCUPIED");
 }
 
 TEST(Planner, DynamicObstacleDoesNotPoisonTheStaticMap){
@@ -1763,6 +3805,50 @@ TEST(Planner, YieldBeforeAClosingVehicleOccupiesTheStartWhileGoalIsBlocked){
   EXPECT_TRUE(Planner(w,{}).yieldVelocity(from,V2::Zero(),cars,1.).isZero());
 }
 
+TEST(Planner, YieldToAnEmergingNeighbourBeforeItsFilteredSpeedCatchesUp){
+  auto w=hall();
+  Planner planner(w,{});
+  const V2 start(-.54,.83);
+  Track o{1,25,V2::Zero(),{0.,.23},.47,2.,.1};
+  o.last_step={-.005,.042};o.step_dt=.10;
+  auto slide=[&]{return planner.yieldVelocity(start,V2::Zero(),{o},2.12);};
+  EXPECT_LT(slide().x(),-.25);
+  EXPECT_GT(slide().norm(),.80);
+  EXPECT_LE(slide().norm(),1.12+1.e-8);
+  EXPECT_TRUE(planner.yieldVelocity(start,V2::Zero(),{o},2.31).isZero());
+  o.last_step.y()=-.04;EXPECT_TRUE(slide().isZero());
+  o.last_step.y()=.04;o.unseen=true;EXPECT_TRUE(slide().isZero());
+  o.unseen=false;o.hits=2;EXPECT_TRUE(slide().isZero());
+  o.hits=25;o.quiet=6;EXPECT_TRUE(slide().isZero());
+}
+
+TEST(Planner, AConfirmedSlowDepartureSurvivesOneLowVelocityUpdateWithoutInventingSteps){
+  auto w=hall();
+  Planner planner(w,{});
+  const V2 p(-.31,.92);
+  const ParkedApproach face{2,1,1,p};
+  Track car{2,25,V2::Zero(),V2::Zero(),.46,4.,2.};
+  car.quiet=6;car.box=car.measured={{-.31,-.25},{.31,.25},8};
+  ParkingDeparture guard;
+  EXPECT_FALSE(guard.observe(face,p,{car},4.08));
+  car.stamp=4.1;car.p.y()=.082;car.v.y()=.23;car.quiet=0;
+  ASSERT_TRUE(guard.observe(face,p,{car},4.18));
+  car.stamp=4.2;car.p.y()=.18;car.v.y()=.14;
+  auto projection=guard.observe({},p,{car},4.32);
+  ASSERT_TRUE(projection);
+  EXPECT_TRUE(projection->closing_face);
+  EXPECT_TRUE(projection->last_step.isZero());
+  EXPECT_DOUBLE_EQ(projection->stamp,4.1);
+  const V2 v(-.29,.08);
+  auto exit=[&](double t){return planner.yieldVelocity(p,v,{car,*projection},t);};
+  EXPECT_LT(exit(4.32).x(),-.35);
+  EXPECT_TRUE(exit(4.74).isZero());
+  EXPECT_TRUE(planner.yieldVelocity(p,v,{car,*projection},4.32,
+      [](const V2&){return false;}).isZero());
+  projection->closing_face=false;
+  EXPECT_TRUE(exit(4.32).isZero());
+}
+
 TEST(Planner, LeaveRoomToScanWhenALargeCrossingTrackStartsMoving){
   const V2 start(-1.28,-.4),velocity(1.45,-1.1),command(.75,-.6);
   Track car{1,20,V2::Zero(),{0.,-.45},.45,2.,.4};
@@ -1777,6 +3863,30 @@ TEST(Planner, LeaveRoomToScanWhenALargeCrossingTrackStartsMoving){
   EXPECT_FALSE(car.crossesStop(start,velocity,command,2.16));
   car.hits=20;car.v=-car.v;
   EXPECT_FALSE(car.crossesStop(start,velocity,command,2.16));
+}
+TEST(Planner, TwoCoherentStepsReserveBrakingWithoutClaimingAVelocity){
+  const V2 start(-1.15,-.58),velocity(1.18,-1.1),command(1.22,-1.11);
+  Track car{1,20,V2::Zero(),V2::Zero(),.47,2.,.4};
+  car.correct({.02,-.055},.47,2.1);
+  EXPECT_EQ(car.brake_hint,V2::Zero());
+  car.correct({-.02,-.115},.47,2.2);
+  EXPECT_NEAR(car.brake_hint.y(),-.575,1.e-7);
+  EXPECT_NEAR(car.brake_hint.x(),0.,1.e-7);
+  // Isolate the safety check from the nominal reporting track.
+  car.v.setZero();
+  EXPECT_TRUE(car.crossesStop(start,velocity,command,2.23));
+  EXPECT_FALSE(car.crossesStop(start,velocity,-command,2.23));
+  EXPECT_FALSE(car.crossesStop(start,velocity,command,2.40));
+  EXPECT_EQ(car.position(2.4),car.p);
+  car.correct({-.02,-.065},.47,2.3);
+  EXPECT_TRUE(car.brake_hint.isZero());
+}
+TEST(Planner, InFlightCommandAndDelayedFeedbackExtendTheStop){
+  Track car{1,9,V2::Zero(),{0.,-.55},.46,2.,.4};
+  const V2 start(-1.342,-.42),velocity(1.1,-.4),command(.63,-.42);
+  EXPECT_FALSE(car.crossesStop(start,velocity,command,2.08));
+  EXPECT_TRUE(car.crossesStop(start,velocity,command,2.08,.055));
+  EXPECT_FALSE(car.crossesStop(start,velocity,-command,2.08,.055));
 }
 
 TEST(Planner, ACarCanReachTheStoppingPointAfterTheVelocityRollout){
@@ -1813,6 +3923,27 @@ TEST(Planner, CannotYieldByRacingIntoACrossingVehiclesLane){
     const V2 slow=planner.escape({-.76*sign,-.46},{2.*sign,-2.},{car},6.36);
     EXPECT_LE(sign*slow.x(),1.e-6);
   }
+}
+
+TEST(Planner, ABlindEscapeCannotEclipseAnObservedSafeDirection){
+  const auto w=hall();
+  PlannerConfig cfg;cfg.field_grade=true;
+  Planner planner(w,cfg);
+  const V2 start(-.71,0.),goal(1.,0.);
+  std::vector<Track> cars={{1,9,{0.,0.},{0.,0.},.44,1.,.2}};
+  const V2 unconstrained=planner.escape(start,goal,cars,1.);
+  ASSERT_LT(unconstrained.x(),-.08);
+  for(double side:{-1.,1.}){
+    const auto visible=[&](const V2& u){return u.y()*side>.22;};
+    ASSERT_FALSE(visible(unconstrained));
+    const V2 alternate=planner.escape(start,goal,cars,1.,visible);
+    EXPECT_NEAR(alternate.norm(),.42,1.e-6);
+    EXPECT_LT(alternate.x(),-.09);
+    EXPECT_TRUE(visible(alternate));
+  }
+  EXPECT_TRUE(planner.escape(start,goal,cars,1.,[](const V2&){return false;}).isZero());
+  cars.push_back({2,5,{-1.42,0},{0,0},.44,1.,.2});
+  EXPECT_TRUE(planner.escape(start,goal,cars,1.,[](const V2&){return true;}).isZero());
 }
 
 TEST(Planner, WithdrawalCannotDriveThroughAnOccupiedStart){
@@ -1943,6 +4074,23 @@ TEST(Planner, ObliqueParkingCanMoveInwardOnlyAtAnEmptyVirtualPerimeter){
     w.terrain[w.cell(request+.40*normal)].blocked=1;
     w.distances();planner.refresh();
     EXPECT_FALSE(planner.terminal(request,yaw));
+  }
+}
+
+TEST(Planner, ReserveCoastAtATightProjectedStopWithoutMovingAlongTheWall){
+  auto w=hall();
+  Planner planner(w,{});
+  for(double side:{-1.,1.}){
+    V2 goal(1.23,side*2.175);
+    const auto q=planner.terminal(goal,0.);
+    ASSERT_TRUE(q);
+    EXPECT_DOUBLE_EQ(q->x(),goal.x());
+    EXPECT_LT((*q-goal).norm(),.024);
+    const V2 jitter=*q+V2(0.,.006*side);
+    EXPECT_TRUE(planner.fixedHeading(*q,jitter,0.));
+    EXPECT_TRUE(planner.plan(jitter,{.20,0.},{},1.).valid());
+    EXPECT_FALSE(planner.poseClear(goal,0.));
+    EXPECT_FALSE(planner.terminal(goal+V2(0.,side*.016),0.));
   }
 }
 
@@ -2127,6 +4275,57 @@ TEST(Planner, ObliqueParkingChecksTheEntireApproachUnderTheRequestedHeading){
   EXPECT_TRUE(tight.fixedHeading(*pivot,b,angle));
 }
 
+TEST(Perception, AClippedMovingCornerMustAgreeWithBothAxesAndCannotRenewItsOwnSpan){
+  Track a{5,16,{0.,0.},{-.72,0.},.47,2.,1.};
+  a.observed_span={.61,.52};
+  a.span_stamp=a.moving_stamp=1.44;
+  a.span_count=4;
+  a.inbound=a.v;
+  const Track::Bounds corner{{-.375,.19},{-.17,.26},0};
+  auto accepted=[&](Track car){
+    return car.correctFragment(corner,.27,2.10);
+  };
+  EXPECT_FALSE(accepted(a));  // no dense field strip
+  a.strip={corner.low,corner.high,98};
+  auto stale=a;stale.span_stamp=.93;
+  EXPECT_FALSE(accepted(stale));
+  auto turning=a;turning.v.y()=.4;
+  EXPECT_FALSE(accepted(turning));
+  auto shifted=a;shifted.p.y()=.10;
+  EXPECT_FALSE(accepted(shifted));
+  auto short_view=a;short_view.strip.observations=11;
+  EXPECT_FALSE(accepted(short_view));
+  ASSERT_TRUE(a.correctFragment(corner,.27,2.10));
+  EXPECT_NEAR(a.p.y(),0.,.005);
+  EXPECT_NEAR(a.v.x(),-.72,.015);
+  EXPECT_GE(a.radius,.47);
+  EXPECT_DOUBLE_EQ(a.span_stamp,1.44);
+  EXPECT_DOUBLE_EQ(a.moving_stamp,1.44);
+}
+
+TEST(Perception, AFullReturnAfterATurnUsesBothMeasuredEdgesWithoutDeclaringAStop){
+  auto replay=[](bool field){
+    Tracker tracker;
+    for(int i=0;i<=10;++i){
+      const double t=1.+(i==10?1.70:.1*i);
+      const V2 p(i==10?.83:.08*i,.04);
+      const V2 half(.31,.255);
+      std::vector<Track> bodies{{0,1,p,V2::Zero(),.47,t,t}};
+      auto& car=bodies.front();
+      car.box=car.measured={p-half,p+half,1};
+      if(field) car.strip={p-half,p+half,113};
+      tracker.match(bodies,t,field);
+    }
+    EXPECT_EQ(tracker.tracks().size(),1u);
+    return tracker.tracks().back();
+  };
+  auto field=replay(true);
+  EXPECT_NEAR(field.p.x(),.83,1.e-6);
+  EXPECT_FALSE(field.parked());
+  EXPECT_EQ(field.hits,11);
+  EXPECT_GT(replay(false).p.x(),.91);
+}
+
 TEST(Perception, ARecentBroadViewProtectsOnlyAFastConfirmedTrack){
   Track a{1,6,{0.,0.},{0.,.82},.45,2.,1.};
   a.observeBounds({{-.265,-.24},{.265,.24},1});
@@ -2261,6 +4460,45 @@ TEST(Perception, ARepeatedSingleFaceCannotLaunchAParkedTrack){
   }
 }
 
+TEST(Perception, TwoBroadAdvancingEdgesCanRevealMotionBeforeTheCentreFilter){
+  for(int axis:{0,1}) for(int sign:{-1,1}){
+    const V2 direction=sign*V2::Unit(axis);
+    for(int challenge=0;challenge<7;++challenge){
+      Tracker tracker;
+      auto view=[&](double t,double near,double far,bool broad=true,bool split=false){
+        V2 low=V2::Constant(-.25),high=V2::Constant(.25);
+        (sign>0?high:low)[axis]+=sign*near;
+        (sign>0?low:high)[axis]+=sign*far;
+        std::vector<Track> detections={{0,1,.5*(low+high),V2::Zero(),.46,t,t}};
+        detections[0].box={low,high,1};
+        detections[0].measured={low,high,int(broad)};
+        if(split) detections[0].split_axis=axis;
+        tracker.match(detections,t);
+      };
+      for(int i=0;i<=14;++i) view(.1*i,0.,0.);
+      ASSERT_TRUE(tracker.tracks().front().shapeKnown());
+      // An advancing silhouette, a single jump, a widening view, a
+      // clipped view, an uncertain split, a missed frame, and a reversal.
+      view(1.5,challenge==1?0.:.022,challenge==2?0.:.026,
+           challenge!=3,challenge==4);
+      ASSERT_TRUE(tracker.tracks().front().parked());
+      view(challenge==5?1.7:1.6,challenge==6?.003:.058,challenge==2?0.:.019);
+      ASSERT_EQ(tracker.tracks().size(),1u);
+      const auto& o=tracker.tracks().front();
+      EXPECT_EQ(o.hits,17);
+      if(challenge==0){
+        EXPECT_FALSE(o.parked());
+        EXPECT_NEAR(o.v.dot(direction),.29,.001);
+        EXPECT_FALSE(o.shapeKnown());
+        EXPECT_GE(o.radius,.45);
+      } else {
+        EXPECT_TRUE(o.parked())<<challenge;
+        EXPECT_TRUE(o.v.isZero())<<challenge;
+      }
+    }
+  }
+}
+
 TEST(Perception, ConsistentSlowMotionAndDeparturesDoNotFreeze){
   for(const double speed:{.24,.32,.75,1.25}){
     Track vehicle{1,1,{0.,0.},{0.,0.},.45,1.,1.};
@@ -2351,6 +4589,87 @@ TEST(Perception, AdjacentMovingFacesRemainSeparateAndAgeOut){
   EXPECT_TRUE(scene.obstacles(m.t+5.).empty());
   scene.clear();
   EXPECT_TRUE(scene.obstacles(m.t+1.).empty());
+}
+TEST(Perception, AChangingPartitionDoesNotImmediatelyLaunchATrack){
+  for(int axis:{0,1}){
+    Tracker tracker;
+    for(int k=0;k<5;++k){
+      V2 p(.07*k,.07*k);
+      double t=1.+.10*k;
+      std::vector<Track> faces={{0,1,p,V2::Zero(),.39,t,t}};
+      faces[0].split_axis=axis;
+      tracker.match(faces,t);
+      ASSERT_EQ(tracker.tracks().size(),1u);
+      const auto& v=tracker.tracks().front().v;
+      if(k==1){
+        EXPECT_LT(v[axis],.10);
+        EXPECT_GT(v[1-axis],.20);
+      }
+      if(k==4) {EXPECT_GT(v.minCoeff(),.40);}
+    }
+  }
+}
+TEST(Perception, DiagonalNeighboursAreSplitAcrossTheirCompactFaces){
+  auto world=hall();
+  for(int axis:{0,1}){
+    Perception scene(world);
+    auto m=stationary({-1.65,-.48});
+    m.t=1.;
+    Cloud cloud;
+    for(double sign:{-1.,1.}) for(int i=0;i<=10;++i) for(int j=0;j<=15;++j){
+      V3 p(0.,0.,.14);
+      p[axis]=sign*(.05+.04*i);
+      p[1-axis]=sign*(-.10+.04*j);
+      cloud.push_back((m.sensor.inverse()*p).cast<float>());
+    }
+    scene.observe(cloud,m);
+    const auto& seen=scene.detections();
+    ASSERT_EQ(seen.size(),2u);
+    EXPECT_LT(seen[0].p[axis]*seen[1].p[axis],-.04);
+    for(auto& o:seen) EXPECT_LT(o.radius,.5);
+  }
+}
+
+TEST(Perception, TwoConsistentReturnsBehindACrossingCarProtectOnlyTheObservedPatch){
+  const auto w=hall();
+  auto m=stationary({-1.7,0.});
+  m.sensor={{-1.6,0.,.15},Q::Identity()};
+  for(int mode=0;mode<8;++mode){
+    OccupancyHistory history;
+    m.t=1.1;
+    Track near{3,12,{-.35,.23},{0.,-.52},.44,m.t,.1};
+    Track far{4,1,{1.25,.10},V2::Zero(),.32,1.,1.};
+    far.correct({1.23,.10},.35,m.t);
+    if(mode==1) far.hits=1;
+    if(mode==2) near.p.y()=1.;
+    if(mode==3) near.stamp=.89;
+    if(mode==4) far.split_axis=0;
+    if(mode==5) far.last_step.x()=.12;
+    if(mode==6) far.step_dt=.28;
+    if(mode==7) near.p.x()=1.8;
+    history.observe(w,{},m,{near,far});
+    std::vector<Track> active{far};
+    history.append(1.18,active);
+    EXPECT_EQ(active.size(),1u);
+    active.clear();
+    history.append(2.98,active);
+    if(mode){ EXPECT_TRUE(active.empty());continue; }
+    ASSERT_EQ(active.size(),1u);
+    EXPECT_EQ(active.front().id,far.id);
+    EXPECT_TRUE(active.front().unseen);
+    EXPECT_TRUE(active.front().v.isZero());
+    EXPECT_FALSE(active.front().shapeKnown());
+    EXPECT_GE(active.front().radius,.55);
+    EXPECT_DOUBLE_EQ(active.front().stamp,far.stamp);
+    active.clear();history.append(4.12,active);
+    EXPECT_TRUE(active.empty());
+    // A broader view replaces the tentative reserve immediately.
+    far.hits=4;far.stamp=m.t=1.32;far.last_extent=far.radius=.42;
+    history.observe(w,{},m,{far});
+    history.append(2.42,active);
+    ASSERT_EQ(active.size(),1u);
+    EXPECT_DOUBLE_EQ(active.front().radius,.42);
+  }
 }
 
 TEST(Perception, OnlyRepeatedThroughRaysCanClearAnUnseenVehicleEarly){
@@ -2515,6 +4834,106 @@ TEST(Perception, ParkedVehicleNeedsSeveralBroadViewsToRecoverAdjacentSpace){
   EXPECT_EQ(route(.85).error,"GOAL_OCCUPIED");
 }
 
+TEST(Perception, ABrakingAimInsideTheArrivalDiscStillNeedsTheFullLiveEnvelope){
+  const auto w=hall();
+  PlannerConfig cfg;cfg.field_grade=true;
+  Planner field(w,cfg),plain(w,{});
+  for(int k:{0,1}) for(double sign:{-1.,1.}){
+    const V2 n=sign*V2::Unit(k);
+    const V2 goal=.664*n+.29*normal(n);
+    Track car{1,19,V2::Zero(),V2::Zero(),.47,2.,1.};
+    car.quiet=7;
+    car.box=car.measured={V2::Constant(-.25),V2::Constant(.25),9};
+    const auto face=field.beside(goal,0.,{car},2.05);
+    ASSERT_TRUE(face);
+    EXPECT_FALSE(plain.beside(goal,0.,{car},2.05));
+    EXPECT_LT(face->goalMargin(car,goal,2.05),ParkedApproach::stopped);
+    const auto aim=field.besideAim(*face,goal,{car},2.05);
+    EXPECT_LT((aim-goal).norm(),.024);
+    EXPECT_GT((aim-goal).dot(n),.020);
+    EXPECT_GT(face->margin(car,aim,2.05),ParkedApproach::rolling);
+    EXPECT_TRUE(field.besideClear(*face,aim,goal,{car},2.05));
+    EXPECT_FALSE(field.besideClear(*face,goal,goal,{car},2.05));
+    EXPECT_FALSE(field.besideClear(*face,aim,goal,{car},2.28));
+    EXPECT_FALSE(field.besideClear(*face,aim,goal,{car,car},2.05));
+    EXPECT_FALSE(field.besideClear(*face,aim,goal-.005*n,{car},2.05));
+    car.brake_hint=.12*n;
+    EXPECT_FALSE(field.besideClear(*face,aim,goal,{car},2.05));
+    car.brake_hint.setZero();car.measured.observations=5;
+    EXPECT_FALSE(field.besideClear(*face,aim,goal,{car},2.05));
+  }
+}
+
+TEST(Perception, FieldPivotKeepsTheSameStoppingPoseAndMoreRoomToWithdraw){
+  auto w=hall();
+  PlannerConfig cfg;cfg.field_grade=true;
+  Planner planner(w,cfg);
+  for(int k:{0,1}) for(double sign:{-1.,1.}) for(double side:{-1.,1.}){
+    const V2 n=sign*V2::Unit(k),lateral=side*normal(n);
+    Track car{1,18,V2::Zero(),V2::Zero(),.47,2.,1.};
+    car.quiet=6;
+    car.box=car.measured={V2::Constant(-.25),V2::Constant(.25),8};
+    const V2 goal=.705*n+.29*lateral;
+    auto face=planner.beside(goal,0.,{car},2.);
+    ASSERT_TRUE(face);
+    EXPECT_GT((face->pivot-goal).dot(n),.25);
+    EXPECT_GT((face->pivot-goal).dot(lateral),.15);
+    EXPECT_LT((face->pivot-goal).norm(),.34);
+    EXPECT_TRUE(planner.besideClear(*face,face->pivot,goal,{car},2.1));
+    EXPECT_FALSE(planner.besideClear(*face,face->pivot,goal,{car},3.7));
+    car.departing=1;
+    EXPECT_FALSE(planner.besideClear(*face,face->pivot,goal,{car},2.1));
+  }
+}
+
+TEST(Perception, AShortFixedHeadingDockKeepsTheRequestedPoseAndNeedsALiveFace){
+  auto w=hall();
+  Planner planner(w,{});
+  Track car{1,12,{0.,0.},{0.,0.},.47,2.,1.};
+  car.quiet=8;
+  car.box={{-.31,-.25},{.31,.25},7};
+  const V2 goal{-.29,.705};
+  EXPECT_EQ(planner.plan({-2.,.9},goal,{car},2.).error,"GOAL_OCCUPIED");
+  const auto face=planner.beside(goal,0.,{car},2.);
+  ASSERT_TRUE(face);
+  EXPECT_NEAR(face->pivot.x(),goal.x(),1.e-10);
+  EXPECT_GT(face->pivot.y(),goal.y());
+  EXPECT_NEAR(face->pivot.y()-goal.y(),.225,1.e-10);
+  EXPECT_TRUE(planner.plan({-2.,.9},face->pivot,{car},2.).valid());
+  EXPECT_TRUE(planner.besideClear(*face,face->pivot,goal,{car},2.));
+  EXPECT_FALSE(planner.beside(goal,.16,{car},2.));
+  EXPECT_FALSE(planner.beside({0.,.60},0.,{car},2.));
+  EXPECT_FALSE(planner.beside({0.,.10},0.,{car},2.));
+  EXPECT_FALSE(planner.besideClear(*face,face->pivot,goal,{},2.));
+  EXPECT_FALSE(planner.besideClear(*face,face->pivot,goal,{car},3.7));
+  EXPECT_FALSE(ParkedApproach::aligned(.023,.5));
+  EXPECT_TRUE(ParkedApproach::aligned(kPi/2-.02,.06));
+  Track approaching{2,8,{.91,.80},{-.86,0.},.4,2.,1.};
+  EXPECT_FALSE(planner.besideClear(*face,face->pivot,goal,{car,approaching},2.));
+  car.box.high.y()+=.05;
+  EXPECT_FALSE(planner.besideClear(*face,face->pivot,goal,{car},2.));
+  car.measured={{-.31,-.25},{.31,.25},3};
+  EXPECT_FALSE(planner.besideClear(*face,face->pivot,goal,{car},2.));
+  car.measured.observations=4;
+  EXPECT_TRUE(planner.besideClear(*face,face->pivot,goal,{car},2.));
+  car.measured.high.y()+=.022;
+  EXPECT_TRUE(planner.besideClear(*face,face->pivot,goal,{car},2.));
+  EXPECT_LT(face->margin(car,goal,2.),ParkedApproach::rolling);
+  EXPECT_GE(face->goalMargin(car,goal,2.),ParkedApproach::stopped);
+  EXPECT_FALSE(ParkedApproach::aligned(.044));
+  EXPECT_FALSE(planner.besideClear(*face,goal,goal,{car},2.));
+  car.measured.high.y()-=.022;
+  car.measured.high.y()+=.04;
+  EXPECT_FALSE(planner.besideClear(*face,face->pivot,goal,{car},2.));
+  car.measured={};
+  car.box.high.y()-=.05;
+  car.departing=1;
+  EXPECT_FALSE(planner.beside(goal,0.,{car},2.));
+  car.departing=0;car.unseen=true;
+  EXPECT_FALSE(planner.beside(goal,0.,{car},2.));
+  car.unseen=false;car.box.observations=4;
+  EXPECT_FALSE(planner.beside(goal,0.,{car},2.));
+}
 TEST(Perception, RestoreOnlyARepeatedParkedFaceAndKeepTheOtherHalfOfTheDisk){
   auto w=hall();
   Planner planner(w,{});
@@ -2645,6 +5064,112 @@ TEST(Perception, PartialViewsAcrossARevolutionCannotReleaseAStableTrack){
   EXPECT_GT(vehicle.v.y(),.30);
 }
 
+TEST(Perception, LateralCropCanUseOnlyACommonEdgeOfAMovingBody){
+  for(int k:{0,1}) for(int sign:{-1,1}) for(int mode=0;mode<4;++mode){
+    const V2 along=sign*V2::Unit(1-k),side=V2::Unit(k);
+    Tracker tracker;
+    for(int i=1;i<=14;++i){
+      const double t=.1*i;
+      const V2 p=.071*i*along;
+      const double jump=i==14?.125:0.;
+      std::vector<Track> seen={{0,1,p+jump*side,V2::Zero(),.46,t,t}};
+      Track& d=seen.front();
+      const V2 edge=.30*V2::Unit(1-k);
+      d.strip={p-edge+(.15+(mode==2?jump:0.))*side,
+               p+edge+(.25+jump)*side,mode==3?17:320};
+      tracker.match(seen,t,mode!=1);
+    }
+    ASSERT_EQ(tracker.tracks().size(),1u);
+    const auto& o=tracker.tracks().front();
+    if(mode==0){
+      EXPECT_LT(std::abs(o.last_measurement[k]),.005);
+      EXPECT_GE(o.radius,(o.strip.high-o.p).norm()+.069);
+      EXPECT_GT(o.v.dot(along),.46);
+    } else EXPECT_GT(o.last_measurement[k],.10);
+  }
+}
+
+TEST(Perception, FieldStripsMeasureTheVisibleEdgeAndKeepBothExtrema){
+  for(bool enabled:{false,true}) for(int i:{0,1}) for(double direction:{-1.,1.}){
+    Tracker tracker;
+    const int j=1-i;
+    auto feed=[&](int step,double crop,double shift,double forward){
+      V2 center=V2::Zero(),extent=V2::Constant(.25);
+      extent[i]=.30;
+      center[i]=direction*(.5*crop+shift);
+      center[j]=forward;
+      extent[i]-=.5*crop;
+      const double t=.1*step;
+      std::vector<Track> seen={{0,1,center,V2::Zero(),crop>0.?.40:.46,t,t}};
+      auto& d=seen.front();
+      d.strip={center-extent,center+extent,30};
+      d.measured=d.box={center-extent,center+extent,1};
+      tracker.match(seen,t,enabled);
+    };
+    for(int n=1;n<=13;++n) feed(n,0.,0.,0.);
+    ASSERT_TRUE(tracker.tracks().front().shapeKnown());
+    feed(14,.15,.002,.003);
+    feed(15,.27,.004,.014);
+    const auto& car=tracker.tracks().front();
+    if(!enabled){
+      EXPECT_GT(std::abs(car.last_measurement[i]),.12);
+      continue;
+    }
+    EXPECT_TRUE(car.shapeKnown());
+    EXPECT_LT(std::abs(car.last_measurement[i]),.008);
+    EXPECT_DOUBLE_EQ(car.last_measurement[j],.014);
+    EXPECT_GE(car.measured.high[j],.263);
+    EXPECT_LE(car.measured.low[j],-.25);
+    EXPECT_GE(car.measured.high[i]-car.measured.low[i],.60);
+    EXPECT_NEAR(car.strip.high[i]-car.strip.low[i],.33,1.e-6);
+    // A real shift of the surviving edge and a vehicle coming out of
+    // the bay must both be visible to the controller.
+    feed(16,.30,.044,.055);
+    EXPECT_GT(std::abs(tracker.tracks().front().last_measurement[i]),.12);
+    for(int n=17;n<=20;++n) feed(n,.24,.044,.055+.050*(n-16));
+    ASSERT_EQ(tracker.tracks().size(),1u);
+    EXPECT_FALSE(tracker.tracks().front().parked());
+    EXPECT_GT(tracker.tracks().front().v[j],.26);
+  }
+}
+
+TEST(Perception, DenseNearEdgeStaysVisibleInsideOneOlderExtension){
+  for(int i:{0,1}) for(int sign:{-1,1}) for(int variant=0;variant<4;++variant){
+    Tracker tracker;
+    auto feed=[&](int n,double crop,double shift,int count){
+      V2 near=V2::Constant(-.25),far=V2::Constant(.25);
+      near[i]=-.30+shift;far[i]=.30-crop+shift;
+      if(sign<0){const double tmp=near[i];near[i]=-far[i];far[i]=-tmp;}
+      const double t=.1*n;
+      std::vector<Track> seen={{0,1,.5*(near+far),V2::Zero(),crop>0.?.41:.46,t,t}};
+      auto& d=seen.front();
+      d.strip={near,far,count};d.measured=d.box={near,far,1};
+      if(n==10) (sign==1?d.measured.low:d.measured.high)[i]-=sign*.038;
+      tracker.match(seen,t,true);
+    };
+    for(int n=1;n<=17;++n) feed(n,0.,0.,580);
+    ASSERT_TRUE(tracker.tracks().front().shapeKnown());
+    feed(18,.13,0.,580);
+    feed(19,variant==3?.15:.26,variant==2?.022:.002,variant==1?16:415);
+    ASSERT_EQ(tracker.tracks().size(),1U);
+    const auto& car=tracker.tracks().front();
+    if(variant==0){
+      EXPECT_LT(std::abs(car.last_measurement[i]),.010);
+      EXPECT_GE(car.measured.high[i]-car.measured.low[i],.637);
+      EXPECT_FALSE(car.departing);
+      for(int k=20;k<=24;++k){
+        feed(k,.26+.026*(k-19),.003,525);
+        const auto& next=tracker.tracks().front();
+        EXPECT_TRUE(next.shapeKnown());
+        EXPECT_LT(std::abs(next.last_measurement[i]),.010);
+        EXPECT_GE(next.measured.high[i]-next.measured.low[i],.637);
+      }
+      feed(25,.40,.023,555);
+      EXPECT_GT(std::abs(tracker.tracks().front().last_measurement[i]),.14);
+    } else EXPECT_GT(std::abs(car.last_measurement[i]),.07);
+  }
+}
+
 TEST(Perception, AClippedFaceInsideAMeasuredBoxConfirmsOnlyOccupancy){
   Tracker tracker;
   auto feed=[&](double t,double y,double radius,const Track::Bounds& bounds){
@@ -2708,6 +5233,198 @@ TEST(Perception, AChangingViewOfAWallCannotSweepOverTheStart){
   EXPECT_TRUE(scene.active(m.t).empty());
 }
 
+TEST(Perception, IsolatedShortEchoesNeedSpatialSupportButARealCloseFaceDoesNotWait){
+  auto w=hall();
+  Perception scene(w);
+  auto m=stationary({0.,0.});
+  Cloud scan;
+  for(int i=0;i<5;++i)
+    scan.push_back((m.sensor.inverse()*V3(.62,-.30+.15*i,.08+.21*(i%2))).cast<float>());
+  m.t=1.;
+  scene.observe(scan,m);
+  EXPECT_TRUE(scene.active(1.).empty());
+  for(int i=1;i<=2;++i)
+    scan.push_back((m.sensor.inverse()*V3(.62,.03*i,.08+.025*i)).cast<float>());
+  m.t=1.1;
+  scene.observe(scan,m);
+  ASSERT_EQ(scene.active(m.t).size(),1u);
+}
+TEST(Perception, OnlyIsolatedFirstReturnsWithBackgroundOnBothSidesCanWaitOneScan){
+  auto w=hall();
+  auto m=stationary({0.,0.});
+  m.t=1.;
+  auto sample=[&](int obscured,bool pair){
+    Cloud cloud;
+    for(int i=0;i<6;++i){
+      const auto echo=(m.sensor.inverse()*V3(.57,-.22+.10*i,.13)).cast<float>().eval();
+      cloud.push_back(echo);
+      if(i==obscured) continue;
+      Eigen::Vector3f ray=echo.normalized();
+      Eigen::Vector3f h=ray.cross(Eigen::Vector3f::UnitZ()).normalized();
+      for(int a=-16;a<=16;++a) for(int b=-16;b<=16;++b)
+        cloud.push_back(9.f*(ray+.0016f*(a*h+b*ray.cross(h))));
+    }
+    if(pair) cloud.push_back((m.sensor.inverse()*V3(.58,-.21,.14)).cast<float>());
+    return cloud;
+  };
+  const auto cloud=sample(-1,false);
+  Perception control(w),field(w,true);
+  control.observe(cloud,m);
+  ASSERT_EQ(control.detections().size(),1u);
+  field.observe(cloud,m);
+  EXPECT_EQ(field.sparse_checks,1);
+  EXPECT_TRUE(field.detections().empty());
+  m.t+=.1;
+  field.observe(cloud,m);
+  EXPECT_EQ(field.detections().size(),1u);
+  // Never suppress an existing track, a close pair or a group with
+  // even one missing background patch.
+  m.t+=.1;
+  field.observe(cloud,m);
+  EXPECT_EQ(field.detections().size(),1u);
+  for(const auto& scan:{sample(2,false),sample(-1,true)}){
+    field.clear();
+    field.observe(scan,m);
+    EXPECT_EQ(field.detections().size(),1u);
+    EXPECT_EQ(field.sparse_checks,0);
+  }
+  field.clear();
+  m.velocity.x()=1.;
+  field.observe(cloud,m);
+  EXPECT_EQ(field.detections().size(),1u);
+}
+TEST(Perception, OnlyOneTruncatedBackgroundCanUseThePreviousExposure){
+  auto w=hall();
+  auto m=stationary({0.,0.});
+  auto sample=[&](bool ghosts,int clipped,bool near){
+    Cloud cloud;
+    for(int i=0;i<8;++i){
+      const V3 p(.57,-.28+.08*i,.14);
+      const Eigen::Vector3f echo=(m.sensor.inverse()*p).cast<float>();
+      if(ghosts || (near && i==0)) cloud.push_back(echo);
+      const auto ray=echo.normalized();
+      const auto h=ray.cross(Eigen::Vector3f::UnitZ()).normalized();
+      for(int a=i<clipped?5:-16;a<=16;++a) for(int b=-16;b<=16;++b)
+        cloud.push_back(9.f*(ray+.0016f*(a*h+b*ray.cross(h))));
+    }
+    return cloud;
+  };
+  for(int fault=0;fault<7;++fault){
+    m.t=2.;
+    Perception scene(w,true);
+    scene.observe(sample(false,fault==5?1:0,fault==1),m);
+    if(fault==2) scene.clear();
+    m.t+=fault==3?.20:.10;
+    if(fault==6) m.sensor.p.z()+=.17;
+    const auto scan=sample(true,fault==4?2:1,false);
+    scene.observe(scan,m);
+    EXPECT_EQ(scene.detections().empty(),fault==0) << fault;
+    EXPECT_EQ(scene.sparse_checks,int(fault==0)) << fault;
+    m.t+=.1;
+    scene.observe(scan,m);
+    EXPECT_FALSE(scene.detections().empty()) << fault;
+  }
+}
+
+TEST(Perception, OneOutlierCannotPermanentlyExtendADenseCarButRepeatedEdgesRemain){
+  auto w=hall();
+  Perception scene(w);
+  auto m=stationary({0.,0.});
+  Cloud scan;
+  const auto add=[&](double x,double y){
+    scan.push_back((m.sensor.inverse()*V3(x,y,.155)).cast<float>());
+  };
+  for(int i=0;i<=20;++i){
+    add(.9+.026*i,.22);
+    add(.9,-.22+.022*i);
+  }
+  add(1.16,.37);
+  m.t=1.;
+  scene.observe(scan,m);
+  ASSERT_EQ(scene.detections().size(),1u);
+  EXPECT_EQ(scene.isolated,1u);
+  EXPECT_LT(scene.detections().front().box.high.y(),.30);
+  m.t+=.1;
+  scene.observe(scan,m);
+  ASSERT_EQ(scene.detections().size(),1u);
+  EXPECT_EQ(scene.isolated,0u);
+  EXPECT_GE(scene.detections().front().box.high.y(),.369);
+  m.t+=.4;
+  scene.observe(scan,m);
+  EXPECT_EQ(scene.isolated,1u);
+  scene.clear();
+  add(1.17,.375);
+  m.t+=.1;
+  scene.observe(scan,m);
+  ASSERT_EQ(scene.detections().size(),1u);
+  EXPECT_EQ(scene.isolated,0u);
+  EXPECT_GE(scene.detections().front().box.high.y(),.374);
+}
+TEST(Perception, FieldDenseEdgeRetainsARepeatedProtrusionAfterManyIsolatedReturns){
+  auto w=hall();
+  for(bool field:{false,true}) for(bool near:{false,true}){
+    Perception scene(w,field);
+    auto m=stationary({near?.32:0.,0.});
+    Cloud scan;
+    auto add=[&](double x,double y,double z){
+      scan.push_back((m.sensor.inverse()*V3(x,y,z)).cast<float>());
+    };
+    for(int i=0;i<56;++i) for(int j=0;j<48;++j)
+      add(1.36+.011*i,-.255+.011*j,.12);
+    for(int i=0;i<14;++i){
+      m.t=1.+.1*i;
+      scene.observe(scan,m);
+    }
+    auto cars=scene.active(m.t);
+    ASSERT_EQ(cars.size(),1u);
+    ASSERT_TRUE(cars.front().shapeKnown());
+    ASSERT_GE(cars.front().measured.observations,5);
+    // An isolated echo at the end of the scan must be tested in 3D
+    // even after many other isolated high points over this same face.
+    for(int i=0;i<12;++i) for(int j=0;j<10;++j)
+      add(1.42+.037*i,-.17+.037*j,.245);
+    add(1.61,.308,.202);
+    m.t+=.1;
+    scene.observe(scan,m);
+    ASSERT_EQ(scene.detections().size(),1u);
+    if(field){
+      EXPECT_EQ(scene.isolated,121u);
+      EXPECT_LT(scene.detections().front().measured.high.y(),.27);
+    } else {
+      EXPECT_LE(scene.isolated,96u);
+      EXPECT_GT(scene.detections().front().measured.high.y(),.30);
+    }
+    m.t+=.1;
+    scene.observe(scan,m);
+    ASSERT_EQ(scene.detections().size(),1u);
+    EXPECT_GT(scene.detections().front().measured.high.y(),.30);
+  }
+}
+
+TEST(Perception, AReturnAboveADenseFaceNeedsThreeDimensionalSupport){
+  auto world=hall();
+  Perception scene(world);
+  auto m=stationary({0.,0.});
+  Cloud scan;
+  for(int i=0;i<48;++i) for(int j=0;j<30;++j)
+    scan.push_back((m.sensor.inverse()*V3(.9+.011*i,.011*j,.12)).cast<float>());
+  m.t=1.;
+  for(int i=0;i<10;++i){
+    scene.observe(scan,m);
+    m.t+=.1;
+  }
+  scan.push_back((m.sensor.inverse()*V3(1.13,.070,.28)).cast<float>());
+  scene.observe(scan,m);
+  EXPECT_EQ(scene.isolated,1u);
+  ASSERT_EQ(scene.detections().size(),1u);
+  m.t+=.1;
+  scene.observe(scan,m);
+  EXPECT_EQ(scene.isolated,0u);
+  scene.clear();
+  m.t+=.1;
+  scene.observe(scan,m);
+  EXPECT_EQ(scene.isolated,0u);  // no previous parked footprint
+}
 TEST(Perception, BeamIsNotATargetButAVehicleUnderItIs){
   auto world=hall(true);
   Perception scene(world);
@@ -2730,6 +5447,67 @@ TEST(Perception, BeamIsNotATargetButAVehicleUnderItIs){
   scene.observe(beam,m);
   EXPECT_TRUE(scene.active(1.5).empty());
 }
+TEST(Staging, SingleJambLargeDisagreementRequiresConsistentFreshViews){
+  Aperture a;
+  a.sides=1;a.t=a.relative_t=61.17;a.offset=-.083;a.relative=-.084;a.rate=1.3;
+  EXPECT_FALSE(initialWall(a));
+  a.intervals=1;
+  EXPECT_FALSE(initialWall(a));
+  a.intervals=2;a.rate=.035;
+  EXPECT_TRUE(initialWall(a));
+  a.t+=.10;
+  EXPECT_FALSE(initialWall(a)); // a cached observation is not another exposure
+  a.intervals=0;a.relative_t=a.t;a.offset=-.004;
+  EXPECT_TRUE(initialWall(a));
+  a.offset=.081;a.sides=2;
+  EXPECT_TRUE(initialWall(a));
+  a.offset=NAN;
+  EXPECT_FALSE(initialWall(a));
+}
+
+TEST(Staging, FirstWallDuringBrakingNeedsConsistentShortDisplacement){
+  for(double sign:{-1.,1.}){
+    Aperture a;
+    a.sides=1;a.relative_t=17.97;a.t=18.27;
+    a.relative=sign*1.009;a.rate=-sign*2.628;a.offset=sign*.012;
+    ASSERT_TRUE(a.recent(18.32));
+    EXPECT_TRUE(initialWall(a));
+    EXPECT_FALSE(approachWall(a,18.32,sign*.197,-sign*1.71));
+    a.t=a.relative_t=18.47;
+    a.relative=-.004*sign;a.rate=-.85*sign;
+    EXPECT_TRUE(approachWall(a,18.52,-.029*sign,-.63*sign));
+    EXPECT_FALSE(approachWall(a,18.52,.015*sign,-.63*sign));
+    EXPECT_FALSE(approachWall(a,18.32,0.,0.));
+    EXPECT_FALSE(approachWall(a,18.52,NAN,0.));
+    a.offset=sign*.082;
+    EXPECT_FALSE(approachWall(a,18.52,.041*sign,-.63*sign));
+    a.sides=2;
+    EXPECT_TRUE(approachWall(a,18.52,.041*sign,-.63*sign));
+  }
+}
+
+TEST(Staging, WallReacquisitionCannotReuseAStaleOrUnsupportedFace){
+  Aperture a;
+  a.t=a.relative_t=52.57;a.sides=1;a.right=2734;a.spacing=.790;
+  a.relative=-.073;a.offset=.017;a.rate=.023;
+  EXPECT_FALSE(recoveryWall(a,52.6,.03,.04));
+  a.intervals=1;
+  EXPECT_FALSE(recoveryWall(a,52.6,.03,.04));
+  a.intervals=2;
+  EXPECT_TRUE(recoveryWall(a,52.6,.03,.04));
+  EXPECT_FALSE(recoveryWall(a,52.8,.03,.04));
+  EXPECT_FALSE(recoveryWall(a,52.6,.16,.04));
+  EXPECT_FALSE(recoveryWall(a,52.6,.03,.26));
+  a.spacing=0.;
+  EXPECT_FALSE(recoveryWall(a,52.6,.03,.04));
+  a.intervals=0;a.sides=2;a.left=5;a.gap=.78;
+  EXPECT_TRUE(recoveryWall(a,52.6,.03,.04));
+  a.relative_t-=.1;
+  EXPECT_FALSE(recoveryWall(a,52.6,.03,.04));
+  a.relative_t=a.t;a.rate=NAN;
+  EXPECT_FALSE(recoveryWall(a,52.6,.03,.04));
+}
+
 TEST(Gimbal, SetpointAloneCannotOpenInterlock){
   Gimbal g;
   EXPECT_FALSE(g.locked());
@@ -2741,6 +5519,79 @@ TEST(Gimbal, SetpointAloneCannotOpenInterlock){
   EXPECT_TRUE(g.locked());
   g.joints.droll=.7;
   EXPECT_FALSE(g.locked());
+}
+TEST(Gimbal, FoldedStaticEffortCannotSurviveMotionOrStaleFeedback){
+  Gimbal g;
+  g.connected=true;
+  for(double s:{1.,-1.}){
+    g.joints={1.,0.,0.,0.,0.};
+    EXPECT_DOUBLE_EQ(g.foldedYaw(s*1.8,0.,1.01,.14),s*.9);
+    EXPECT_NEAR(g.foldedYaw(s*1.8,0.,1.01,.30),s*1.14,1.e-8);
+    EXPECT_DOUBLE_EQ(g.foldedYaw(s*1.8,0.,1.01,1.),s*1.55);
+    EXPECT_LE(std::abs(g.foldedYaw(s*1.8,s*.04,1.01,1.)),.9);
+    EXPECT_LE(std::abs(g.foldedYaw(s*1.8,0.,1.03,1.)),.9);
+    g.joints.dyaw=.065;
+    EXPECT_LE(std::abs(g.foldedYaw(s*1.8,0.,1.01,1.)),.9);
+    g.joints.yaw=.026;
+    EXPECT_DOUBLE_EQ(g.foldedYaw(s*1.8,0.,1.01,1.),0.);
+  }
+}
+TEST(Gimbal, StationaryRecoveryTapersWithActualAndProjectedJointMotion){
+  Gimbal g;
+  g.connected=true;
+  for(double sign:{1.,-1.}){
+    g.joints={.99,-sign*.005,0.,0.,0.};
+    const auto effort=[&](){return sign*g.foldedYaw(sign*1.8,0.,1.,.55);};
+    EXPECT_NEAR(effort(),.90+.64*.75,1.e-6);
+    g.joints.dyaw=-sign*.030;
+    EXPECT_NEAR(effort(),.90+.64*.375,1.e-6);
+    g.joints.yaw=-sign*.007;
+    EXPECT_LE(effort(),.90);
+    g.joints.dyaw=sign*.030;
+    g.joints.yaw=-sign*.009;
+    EXPECT_LE(effort(),.90);
+    g.joints.yaw=-sign*.005;
+    g.spinning=true;
+    EXPECT_DOUBLE_EQ(effort(),0.);
+    g.spinning=false;
+  }
+}
+TEST(Gimbal, FoldedReversalReservesRoomForDelayedEncoder){
+  Gimbal g;
+  g.connected=true;
+  for(double sign:{-1.,1.}){
+    // Reproduce the rate reversal observed at a grade transition.
+    g.joints={38.487,sign*.003,0.,sign*.030,0.};
+    double turn=g.foldedYaw(-sign*1.95,sign*.64,38.50);
+    EXPECT_LT(turn*sign,0.);
+    EXPECT_LE(std::abs(turn-sign*.64),1.05+1.e-9);
+    EXPECT_DOUBLE_EQ(g.foldedYaw(0.,sign*.64,38.50),0.);
+    g.joints={38.537,sign*.013,0.,sign*.47,0.};
+    EXPECT_DOUBLE_EQ(g.foldedYaw(-sign*1.95,0.,38.55),0.);
+    EXPECT_DOUBLE_EQ(g.foldedYaw(sign*.34,0.,38.55),sign*.34);
+    g.joints.yaw=sign*.026;
+    EXPECT_DOUBLE_EQ(g.foldedYaw(sign*.34,0.,38.55),0.);
+  }
+}
+TEST(Gimbal, AdvancingRetainsDampingOnlyWithMeasuredJointReserve){
+  Gimbal g;
+  g.connected=true;
+  for(double s:{1.,-1.}){
+    g.joints={.99,s*.003,0.,s*.070,0.};
+    EXPECT_NEAR(g.foldedYaw(s*1.45,-s*.58,1.,0.,true),s*1.45,1.e-6);
+    EXPECT_NEAR(g.foldedYaw(s*1.45,-s*.58,1.),s*.47,1.e-6);
+    g.joints.dyaw=-s*.22;
+    EXPECT_DOUBLE_EQ(g.foldedYaw(s*1.45,-s*.58,1.,0.,true),
+                     g.foldedYaw(s*1.45,-s*.58,1.));
+    g.joints.dyaw=0.;
+    EXPECT_DOUBLE_EQ(g.foldedYaw(s*1.45,-s*.58,1.03,0.,true),
+                     g.foldedYaw(s*1.45,-s*.58,1.03));
+    g.joints={.99,-s*.011,0.,0.,0.};
+    EXPECT_GT(s*g.foldedYaw(s*1.6,-s*.18,1.,0.,true),1.);
+    g.joints.dyaw=-s*.13;
+    EXPECT_DOUBLE_EQ(g.foldedYaw(s*1.6,-s*.18,1.,0.,true),
+                     g.foldedYaw(s*1.6,-s*.18,1.));
+  }
 }
 TEST(Gimbal, LowerStopAndBetweenTickExcursions){
   Gimbal g;
@@ -2815,6 +5666,31 @@ TEST(Passage, SparseRailNeedsContinuousTerrainAndOppositeFaceToBridge){
     }
     w.measurePassages();
     for(int sign:{-1,1}) EXPECT_NEAR(w.gates[0].extent(sign),mode==0?1.35:.55,1e-5)<<mode;
+  }
+}
+TEST(Passage, QuantizedRailGapRequiresTwoFragmentsAndIndependentSupport){
+  for(int mode=0;mode<6;++mode){
+    auto w=hall(true);
+    for(int sign:{-1,1}){
+      for(int i=1;i<=30;++i){
+        const double x=sign*i*w.res;
+        const bool gap=i>=21 && i<=27;
+        for(int side:{-1,1}){
+          const float y=side*.4f;
+          if(!(mode==1 && i==23 && side==sign)) w.terrain[w.cell({x,y})].blocked=1;
+          if(gap && (side==sign || mode==2)) continue;
+          if(side==sign && mode==3 && i>28) continue;
+          if(side==sign && mode==4 && i>=18 && i<20) continue;
+          if(side==sign && mode==5 && i==19) continue;
+          const double offset=(side==sign && i==20)?(mode==5?-.059:-.003):0.;
+          w.volume.planes.push_back({{float(x+sign*offset),y,.13f},{0,1,0},1});
+        }
+      }
+    }
+    w.measurePassages();
+    const double expected=mode==0?1.50:(mode==5?.941:.997);
+    for(int sign:{-1,1})
+      EXPECT_NEAR(w.gates[0].extent(sign),expected,1e-5)<<mode;
   }
 }
 TEST(Passage, SparseJambPriorNeedsTwoConsistentInnerReturns){
@@ -4099,6 +6975,44 @@ TEST(Spin, AVisibleWideLandingAccountsForCoastAndScanJitter){
   EXPECT_EQ(lost.yaw_rate,0.);
 }
 
+TEST(Spin, ACancelledFirstSideStepNeedsANewExposureAndCannotWaitIndefinitely){
+  auto w=hall();
+  for(int i=0;i<w.w*w.h;++i)
+    if(w.center(i).y()<-.36) w.terrain[i].blocked=1;
+  w.distances();
+  PlannerConfig cfg;cfg.shortest=true;
+  for(int scenario=0;scenario<4;++scenario){
+    Navigator control(w,cfg);
+    Perception scene(w);
+    Gimbal g;g.connected=g.want_upright=true;g.joints.roll=kPi/2;
+    ASSERT_TRUE(control.accept({{.64,0.},0.},1.));
+    auto step=[&](double y,double t,bool observe){
+      auto m=stationary({0.,y});m.t=g.joints.t=t;
+      if(observe) scene.observe(clearHorizon(m),m);
+      return control.update(m,scene,g,t);
+    };
+    EXPECT_TRUE(step(0.,1.02,true).world.isZero());
+    ASSERT_EQ(control.phase(),Phase::look);
+    // The shifted estimate loses the visible ray before the first command.
+    EXPECT_TRUE(step(.019,1.04,true).world.isZero());
+    ASSERT_EQ(control.detail(),"LOOK_RECHECK");
+    EXPECT_TRUE(step(0.,1.06,false).world.isZero());
+    EXPECT_FALSE(control.wantSweep());
+    if(scenario==1) g.joints.droll=.2;
+    if(scenario==2){ EXPECT_TRUE(step(.019,1.24,true).world.isZero()); }
+    const auto cmd=step(scenario==3?.019:0.,scenario>=2?1.32:1.14,true);
+    EXPECT_DOUBLE_EQ(cmd.yaw_rate,0.);
+    if(!scenario){
+      EXPECT_EQ(control.phase(),Phase::look);
+      EXPECT_GT(cmd.world.y(),.15);
+      EXPECT_TRUE(control.detail().empty());
+    }else{
+      EXPECT_EQ(control.phase(),Phase::plan);
+      EXPECT_TRUE(cmd.world.isZero());
+    }
+  }
+}
+
 TEST(Spin, AViewedSubcellShiftMustSettleBeforeTurningOnANarrowStrip){
   auto w=hall();
   for(int i=0;i<w.w*w.h;++i){
@@ -4220,6 +7134,46 @@ TEST(Spin, APartialSweepCanRevealASafeSideStepBeforeHoming){
   EXPECT_EQ(control.phase(),Phase::plan);
 }
 
+TEST(Spin, ShortFieldExitKeepsAnActiveSweepUntilTheTravelDirectionIsActuallyObserved){
+  auto w=hall();
+  for(int i=0;i<w.w*w.h;++i)
+    if(w.center(i).y()<-.36) w.terrain[i].blocked=1;
+  w.distances();
+  PlannerConfig cfg;
+  cfg.field_grade=true;
+  Navigator nav(w,cfg);
+  Perception scene(w,true);
+  Gimbal g;
+  g.connected=g.want_upright=true;
+  g.joints.roll=kPi/2;
+  ASSERT_TRUE(nav.accept({{-.84,0.},0.},1.));
+  double t=1.;
+  auto step=[&](double joint){
+    g.joints.yaw=joint;
+    auto m=stationary(V2::Zero(),kPi,joint);
+    m.t=t+=.02;
+    scene.observe(clearHorizon(m),m);
+    return nav.update(m,scene,g,t);
+  };
+  for(int i=0;i<15;++i) EXPECT_TRUE(step(0.).world.isZero());
+  ASSERT_TRUE(nav.wantSweep());
+  g.spinning=true;
+  g.joints.dyaw=1.5;
+  bool cleared=false;
+  for(int i=1;i<=165;++i){
+    const auto cmd=step(.03*i);
+    ASSERT_NE(nav.phase(),Phase::look);
+    if(cmd.world.norm()>.01){
+      EXPECT_LE(scene.departureAge(cmd.world,t),.45);
+      EXPECT_LT(cmd.world.x(),0.);
+      cleared=true;
+      break;
+    }
+    ASSERT_TRUE(nav.wantSweep());
+  }
+  EXPECT_TRUE(cleared);
+}
+
 TEST(Stopping, StraightCaptureKeepsTheSideCorrectionAndReleasesAtWalkingSpeed){
   for(double heading:{0.,-kPi/2,.428,kPi}){
     const V2 u(std::cos(heading),std::sin(heading)),n=normal(u);
@@ -4242,6 +7196,26 @@ TEST(Stopping, StraightCaptureKeepsTheSideCorrectionAndReleasesAtWalkingSpeed){
       EXPECT_NEAR(cmd.dot(n),prior.dot(n),1.e-10);
       EXPECT_LE((cmd-prior).norm(),.30000001);
     }
+  }
+}
+
+TEST(Settle, OnlyDelayedAppliedCommandsBelongInTheBrakeLoad){
+  constexpr double dt=.020,delay=.015,tau=10.2/80.;
+  for(double effort:{0.,.075,-.072}){
+    StopLoad filter;
+    V2 v(1.1,0.),last(.98,0.);
+    ASSERT_TRUE(filter.update(dt,v,last,true,false,delay).isZero());
+    for(int i=0;i<12;++i){
+      V2 next(.88-.10*i,0.);
+      V2 applied=.75*last+.25*next;
+      v=((tau-.5*dt)*v+dt*(applied+V2(effort,0.)))/(tau+.5*dt);
+      filter.update(dt,v,next,true,false,delay);
+      last=next;
+    }
+    EXPECT_NEAR(filter.load.x(),effort,.006);
+    EXPECT_NEAR(filter.load.y(),0.,1.e-10);
+    EXPECT_TRUE(filter.update(dt,v,last,true,false,.050).isZero());
+    EXPECT_LT(filter.age,0.);
   }
 }
 
@@ -4278,6 +7252,280 @@ TEST(Settle, BrakeBesideParkedCarRequiresAFreshMotionlessTrackAndTheWholeChord){
   car.v.setZero();car.box.observations=4;EXPECT_FALSE(clear());
   EXPECT_TRUE(StopLoad::beside(car,{1.6,.35},{1.5,.30},2.4));
   car.quiet=0;EXPECT_FALSE(StopLoad::beside(car,{1.6,.35},{1.5,.30},2.4));
+}
+
+TEST(Settle, ParkedFootprintIsNotPermissionToAdvanceIntoABlindCorner){
+  Track car{2,14,{0.,0.},{0.,0.},.47,4.,2.};
+  car.quiet=10;
+  car.box={{-.31,-.25},{.31,.25},7};
+  const ParkedApproach face{2,1,1,{-.29,.86}};
+  Motion m=stationary({-1.5,.90},-kPi/2);
+  const auto watch=[&](double now=4.11){return ParkingView::approach(m,face,{car},now);};
+  const auto far=watch();
+  ASSERT_TRUE(far);
+  EXPECT_LT(far->rate,0.);
+  EXPECT_GT(far->speed,.5);
+  m=stationary(face.pivot,-kPi/2);
+  const auto near=watch();
+  ASSERT_TRUE(near);
+  EXPECT_GT(near->speed,0.);
+  EXPECT_LT(near->speed,far->speed);
+  // When looking directly at the face, turn toward the open diagonal
+  // on the current side. Mirror the direction on the opposite side.
+  for(double sign:{-1.,1.}){
+    ParkedApproach entry=face;
+    entry.pivot.x()=.29*sign;
+    Motion on_axis=stationary(entry.pivot,kPi);
+    const auto angled=ParkingView::approach(on_axis,entry,{car},4.11);
+    ASSERT_TRUE(angled);
+    EXPECT_GT(sign*angled->rate,.40);
+  }
+  ASSERT_TRUE(watch(4.30));
+  EXPECT_DOUBLE_EQ(watch(4.30)->speed,0.);
+  EXPECT_FALSE(watch(4.70));
+  EXPECT_FALSE(face.stationaryHold({car},5.6));
+  EXPECT_TRUE(face.stationaryHold({car},5.8));
+  EXPECT_FALSE(face.stationaryHold({car},6.2));
+  EXPECT_FALSE(face.stationaryHold({car,car},5.8));
+  EXPECT_FALSE(face.stationaryHold({},5.8));
+  EXPECT_FALSE(watch(3.90));
+  EXPECT_FALSE(ParkingView::approach(m,face,{},4.1));
+  car.id=3;EXPECT_FALSE(watch());
+  car.id=2;car.departing=1;EXPECT_FALSE(watch());
+  EXPECT_FALSE(face.stationaryHold({car},5.8));
+  car.departing=0;car.unseen=true;EXPECT_FALSE(watch());
+  EXPECT_FALSE(face.stationaryHold({car},5.8));
+  car.unseen=false;car.brake_hint={0.,.34};EXPECT_FALSE(watch());
+  EXPECT_FALSE(face.stationaryHold({car},5.8));
+  car.brake_hint.setZero();car.v.y()=.22;EXPECT_FALSE(watch());
+}
+
+TEST(Settle, ConfirmTwoObservedFacesBeforeTheParkingCentroidIsClipped){
+  for(int k:{0,1}) for(int sign:{-1,1}){
+    const V2 axis=sign*V2::Unit(k),p=.9*axis+.30*normal(axis);
+    const ParkedApproach face{1,k,sign,p};
+    Track car{1,15,V2::Zero(),V2::Zero(),.46,1.,.1};
+    car.quiet=6;
+    car.box=car.measured={V2::Constant(-.29),V2::Constant(.29),10};
+    const auto scan=[&](double near,double far){
+      auto b=car.box;
+      b.observations=1;
+      (sign>0?b.high:b.low)[k]=sign*(.29+near);
+      (sign>0?b.low:b.high)[k]=sign*(-.23+far);
+      return b;
+    };
+    ParkingDeparture guard;
+    car.edges.update(scan(-.009,0.),car.measured,1.);
+    EXPECT_FALSE(guard.observe(face,p,{car},1.08,true));
+    car.stamp=1.1;
+    car.edges.update(scan(.003,-.012),car.measured,1.1);
+    EXPECT_FALSE(guard.observe(face,p,{car},1.19,true));
+    car.stamp=1.2;
+    car.last_step=.037*axis;
+    car.last_measurement=.052*axis;
+    auto rejected=[&](Track sample,bool enable=true){
+      auto g=guard;
+      EXPECT_FALSE(g.observe(face,p,{sample},1.30,enable));
+      EXPECT_TRUE(g.withdrawalSide(p,1.30).isZero());
+    };
+    Track changed=car;
+    changed.edges.update(scan(.041,0.),car.measured,1.2);
+    rejected(changed);
+    const auto next=scan(.041,.025);
+    car.edges.update(next,car.measured,1.2);
+    car.measured=next;
+    car.measured.observations=12;
+    rejected(car,false);
+    changed=car;changed.edges.previous.observations=0;rejected(changed);
+    changed=car;changed.edges.end=1.19;rejected(changed);
+    changed=car;changed.split_axis=k;rejected(changed);
+    changed=car;changed.last_step.setZero();rejected(changed);
+    const auto seen=guard.observe(face,p,{car},1.29,true);
+    ASSERT_TRUE(seen);
+    EXPECT_EQ(seen->id,0);
+    EXPECT_TRUE(seen->closing_face);
+    EXPECT_NEAR(seen->v.dot(axis),.25,1.e-7);
+    EXPECT_TRUE(guard.withdrawalSide(p,1.30).isApprox(normal(axis)));
+    EXPECT_FALSE(guard.observe({},p,{},1.83,true));
+  }
+}
+
+TEST(Settle, ReserveAClosingEdgeThroughAShortOcclusionWithoutReusingAnExposure){
+  for(int k:{0,1}) for(int sign:{-1,1}){
+    const V2 n=sign*V2::Unit(k);
+    const V2 p=.92*n+.32*normal(n);
+    const ParkedApproach face{1,k,sign,p};
+    Track car{1,15,V2::Zero(),V2::Zero(),.46,1.,.1};
+    car.quiet=6;
+    car.box=car.measured={V2::Constant(-.26),V2::Constant(.26),10};
+    ParkingDeparture guard;
+    EXPECT_FALSE(guard.observe(face,p,{car},1.10));
+    car.stamp=1.1;
+    (sign>0?car.measured.high:car.measured.low)+=.021*n;
+    EXPECT_FALSE(guard.observe(face,p,{car},1.19));
+    EXPECT_FALSE(guard.observe(face,p,{car},1.20));
+    auto no_centroid=guard;
+    car.stamp=1.2;
+    (sign>0?car.measured.high:car.measured.low)+=.038*n;
+    EXPECT_FALSE(no_centroid.observe(face,p,{car},1.30));
+    car.last_measurement=.04*n;
+    auto motion=guard.observe(face,p,{car},1.30);
+    ASSERT_TRUE(motion);
+    EXPECT_NEAR(motion->v.dot(n),.295,1.e-8);
+    EXPECT_NEAR(motion->p.dot(n),.059,1.e-8);
+    EXPECT_FALSE(guard.observe(face,-p,{car},1.31));
+    EXPECT_TRUE(guard.observe({},p,{},1.54));
+    EXPECT_FALSE(guard.observe({},p,{},1.84));
+    // Once the prediction has expired the original face may only veto an
+    // inward step. No re-observation, no new motion, bounded release.
+    for(double s:{-1.,1.}){
+      const V2 q=.97*n+s*.56*normal(n);
+      auto blind=guard;
+      EXPECT_FALSE(blind.observe({},q,{},2.43));
+      EXPECT_TRUE(blind.withdrawalSide(q,2.43).isApprox(s*normal(n)));
+      EXPECT_TRUE(blind.withdrawalSide(q,2.66).isZero());
+      EXPECT_TRUE(blind.withdrawalSide(q,1.19).isZero());
+      EXPECT_TRUE(blind.withdrawalSide(q+s*normal(n),2.43).isZero());
+      EXPECT_TRUE(blind.withdrawalSide(q-1.5*n,2.43).isZero());
+      EXPECT_TRUE(blind.withdrawalSide(.97*n,2.43).isZero());
+    }
+  }
+}
+
+TEST(Settle, ARejectedDockPlanKeepsTheLastFaceInViewOnlyForTheNextExposures){
+  for(double s:{-1.,1.}){
+    ParkingDeparture guard;
+    const V2 p(.43*s,.94);
+    const ParkedApproach face{2,1,1,p};
+    Track car{2,14,V2::Zero(),V2::Zero(),.46,4.,1.};
+    car.quiet=6;car.box=car.measured={{-.31,-.25},{.31,.25},9};
+    const Motion facing=stationary(p,kPi);
+    EXPECT_FALSE(guard.watchRate(facing,4.11));
+    EXPECT_FALSE(guard.observe(face,p,{car},4.11));
+    car.stamp=4.1;car.departing=1;
+    EXPECT_FALSE(guard.observe({},p,{car},4.19));
+    const auto rate=guard.watchRate(facing,4.19);
+    ASSERT_TRUE(rate);
+    EXPECT_GT(s*(*rate),0.);
+    EXPECT_FALSE(guard.watchRate(stationary(p,0.),4.19));
+    EXPECT_FALSE(guard.watchRate(facing,4.55));
+    car.stamp=4.65;
+    EXPECT_FALSE(guard.observe({},p,{car},4.71));
+    EXPECT_TRUE(guard.watchRate(facing,4.71));
+    EXPECT_FALSE(guard.watchRate(facing,4.73));
+  }
+}
+
+TEST(Settle, RejectedParkingMovesOnlyToTheObservedSideOfAFreshSingleNeighbour){
+  for(int k:{0,1}) for(int sign:{-1,1}) for(int side:{-1,1}){
+    ParkingDeparture guard;
+    const V2 axis=sign*V2::Unit(k),lateral=side*normal(axis);
+    const V2 p=axis+.58*lateral;
+    const ParkedApproach face{2,k,sign,p};
+    Track car{2,14,V2::Zero(),V2::Zero(),.46,4.,1.};
+    car.quiet=6;car.box=car.measured={{-.31,-.25},{.31,.25},9};
+    EXPECT_TRUE(guard.waitingStep(p,{car},4.1).isZero());
+    EXPECT_FALSE(guard.observe(face,p,{car},4.1));
+    auto step=guard.waitingStep(p,{car},4.1);
+    EXPECT_GT(step.dot(lateral),.50);
+    EXPECT_LE(step.norm(),.62);
+    EXPECT_DOUBLE_EQ(step.dot(axis),0.);
+    EXPECT_TRUE(guard.waitingStep(p,{car,car},4.1).isZero());
+    EXPECT_TRUE(guard.waitingStep(p,{car},4.23).isZero());
+    EXPECT_TRUE(guard.waitingStep(p+.38*lateral,{car},4.1).isZero());
+    EXPECT_TRUE(guard.waitingStep(axis,{car},4.1).isZero());
+    car.unseen=true;EXPECT_TRUE(guard.waitingStep(p,{car},4.1).isZero());
+    car.unseen=false;car.departing=1;
+    EXPECT_TRUE(guard.waitingStep(p,{car},4.1).isZero());
+    car.departing=0;car.stamp=4.4;
+    EXPECT_FALSE(guard.observe({},p,{car},4.50));
+    car.stamp=4.8;
+    EXPECT_FALSE(guard.observe({},p,{car},4.90));
+    EXPECT_GT(guard.waitingStep(p,{car},4.9).dot(lateral),.5);
+    car.stamp=5.2;
+    EXPECT_FALSE(guard.observe({},p,{car},5.30));
+    car.stamp=5.6;
+    EXPECT_FALSE(guard.observe({},p,{car},5.69));
+    EXPECT_TRUE(guard.waitingStep(p,{car},5.69).isZero());
+  }
+}
+
+TEST(Settle, PartialDepartureCanGuardOneSideButNeverCreateAPredictedTrack){
+  ParkingDeparture guard;
+  const V2 p(-.43,.94);
+  const ParkedApproach face{2,1,1,p};
+  Track car{2,14,V2::Zero(),V2::Zero(),.46,4.,1.};
+  car.quiet=6;car.box=car.measured={{-.31,-.25},{.31,.25},9};
+  EXPECT_FALSE(guard.observe(face,p,{car},4.11));
+  car.stamp=4.1;car.p={-.08,.046};car.v={-.34,.14};car.quiet=0;
+  auto jump=guard;
+  EXPECT_FALSE(jump.observe({},p,{car},4.22));
+  EXPECT_TRUE(jump.withdrawalSide(p,4.22).isZero());
+  car.brake_hint={0.,.24};
+  EXPECT_FALSE(guard.observe({},p,{car},4.22));
+  EXPECT_TRUE(guard.withdrawalSide(p,4.22).isApprox(-V2::UnitX()));
+  EXPECT_FALSE(guard.observe({},p,{},4.83));
+  EXPECT_TRUE(guard.withdrawalSide(p,4.83).isApprox(-V2::UnitX()));
+  EXPECT_TRUE(guard.withdrawalSide(p,4.91).isZero());
+  EXPECT_FALSE(guard.observe({},p,{},4.0));
+  EXPECT_TRUE(guard.withdrawalSide(p,4.22).isZero());
+}
+
+TEST(Settle, CroppedVelocityCannotCancelAnOngoingWithdrawalOrRenewItIndefinitely){
+  ParkingDeparture guard;
+  const V2 p(-.29,.86);
+  const ParkedApproach face{2,1,1,p};
+  Track car{2,12,V2::Zero(),V2::Zero(),.46,4.,2.};
+  car.quiet=6;car.box=car.measured={{-.31,-.25},{.31,.25},8};
+  EXPECT_FALSE(guard.observe(face,p,{car},4.11));
+  car.stamp=4.1;car.p.y()=.085;car.v.y()=.55;car.quiet=0;
+  ASSERT_TRUE(guard.observe(face,p,{car},4.22));
+  car.v.setZero();car.radius=.29;
+  for(int i=2;i<=6;++i){
+    car.stamp=4.+.1*i;
+    const auto reserved=guard.observe({},p,{car},car.stamp+.10);
+    ASSERT_TRUE(reserved);
+    EXPECT_NEAR(reserved->v.y(),.55,1.e-8);
+    EXPECT_DOUBLE_EQ(reserved->stamp,4.1);
+  }
+  EXPECT_FALSE(guard.observe({},p,{car},4.74));
+}
+
+TEST(Settle, EndAnObservedApproachWithAZeroCommandInsideTheRequestedStopBand){
+  EXPECT_TRUE(ParkingView::coastToStop({0.,.029},{0.,.06}));
+  EXPECT_TRUE(ParkingView::coastToStop({.025,.005},{0.,.010}));
+  EXPECT_FALSE(ParkingView::coastToStop({0.,.029},{0.,-.06}));
+  EXPECT_FALSE(ParkingView::coastToStop({0.,.032},{0.,.078}));
+  EXPECT_FALSE(ParkingView::coastToStop({0.,.029},{.045,.0}));
+  EXPECT_FALSE(ParkingView::coastToStop({0.,.029},{0.,.09}));
+}
+
+TEST(Settle, CounterRotationUsesMeasuredYawRateAndOnlyTheIncomingSector){
+  for(double goal:{-kPi,-kPi/2,0.,kPi/2,kPi}){
+    const double incoming=wrap(goal+1.2);
+    EXPECT_TRUE(ParkingView::releaseTurn(goal,incoming,1.5));
+    EXPECT_FALSE(ParkingView::releaseTurn(goal,incoming,0.));
+    EXPECT_FALSE(ParkingView::releaseTurn(goal,incoming,-1.5));
+    EXPECT_FALSE(ParkingView::releaseTurn(goal,incoming,2.5));
+    EXPECT_FALSE(ParkingView::releaseTurn(goal,wrap(goal-1.2),1.5));
+    EXPECT_FALSE(ParkingView::releaseTurn(goal,wrap(goal+.3),1.5));
+    EXPECT_FALSE(ParkingView::releaseTurn(goal,wrap(goal+1.7),1.5));
+    const double hold=ParkingView::counterTurn(incoming,1.5);
+    EXPECT_NEAR(wrap(hold-incoming),-.85,1.e-8);
+  }
+}
+
+TEST(Settle, RotatePastTheParkedFaceBeforeTakingTheFinalHiddenBearing){
+  for(double sign:{-1.,1.}){
+    const double bearing=-2.8*sign,arrival=2.7*sign;
+    const auto aim=ParkingView::pivotLook(arrival,0.,bearing);
+    ASSERT_TRUE(aim);
+    EXPECT_GT(sign*wrap(*aim-arrival),.0);
+    EXPECT_GT(sign*wrap(*aim-bearing),.18);
+    EXPECT_FALSE(ParkingView::pivotLook(*aim,0.,bearing));
+    EXPECT_FALSE(ParkingView::pivotLook(arrival,bearing+.3,bearing));
+    EXPECT_FALSE(ParkingView::pivotLook(arrival,wrap(bearing+kPi),bearing));
+  }
 }
 
 TEST(Settle, WatchParkedNeighbourDuringApproachThenMakeTheFinalTurn){
@@ -4951,6 +8199,31 @@ TEST(Passage, ExteriorShoulderCanBeWiderThanTheRailButNotCutThroughItsEnd){
   EXPECT_FALSE(planner.exitPivot(edge.exit,edge.exit,V2::UnitY(),0.,kPi/4));
 }
 
+TEST(Passage, AllowForLiftDriftAtAnAlreadyOpenLevelExit){
+  for(double sign:{-1.,1.}){
+    auto w=hall(true);
+    for(int i=0;i<w.w*w.h;++i){
+      const V2 x=w.center(i);
+      if(x.x()>.27 && sign*x.y()<-.39) w.terrain[i].blocked=1.;
+    }
+    w.distances();
+    PlannerConfig cfg;cfg.field_grade=true;
+    Planner planner(w,cfg);
+    ASSERT_EQ(planner.links().size(),2u);
+    const auto& edge=planner.links().front();
+    const V2 side(0.,sign),nominal=edge.exit+.024*side;
+    ASSERT_TRUE(planner.pivotClear(nominal));
+    ASSERT_FALSE(planner.tightPivot(nominal,.032));
+    const auto q=planner.exitPivot(nominal,nominal,side,0.,0.);
+    ASSERT_TRUE(q);
+    EXPECT_TRUE(planner.tightPivot(*q,.032));
+    EXPECT_TRUE(planner.spinClear(*q-.020*side));
+    EXPECT_LE((*q-nominal).norm(),.055);
+    EXPECT_GT((*q-nominal).dot(side),0.);
+    EXPECT_TRUE(planner.fixedHeading(nominal,*q,0.));
+  }
+}
+
 TEST(Passage, PreferARobustPivotWhenTheRailHasAnOpenShoulder){
   for(double sign:{-1.,1.}){
     auto w=hall(true);
@@ -4970,6 +8243,110 @@ TEST(Passage, PreferARobustPivotWhenTheRailHasAnOpenShoulder){
     EXPECT_TRUE(planner.spinClear(*q-.012*normal));
     EXPECT_LE((*q-edge.exit).norm(),.075);
     EXPECT_TRUE(planner.fixedHeading(edge.exit,*q,0.));
+  }
+}
+
+TEST(Passage, LiftDuringLossRequiresOnTimeAcknowledgementAndUnbrokenFreshAngles){
+  Gimbal g;
+  g.connected=g.want_upright=g.ack_up=true;g.ack_t=1.1;
+  g.joints.roll=kPi/2;
+  for(int failure:{0,1,2,3,4,5}){
+    LiftReceipt proof;
+    for(int k=0;k<640;++k){
+      g.joints.t=1.2+.01*k;
+      g.ack_t=failure==1?.85:failure==2?7.01:1.1;
+      g.joints.roll=failure==3 && k==606?.01:kPi/2;
+      if(failure==4 && k>=607 && k<612) continue;
+      proof.observe(g,1.,g.joints.t+.01);
+    }
+    EXPECT_EQ(proof.current(g,1.,g.joints.t+(failure==5?.1:.012)), failure==0);
+  }
+}
+
+TEST(Passage, RecoveredLiftOnNarrowShoulderIsVerifiedAtRest){
+  auto arena=hall(true);
+  for(int i=0;i<arena.w*arena.h;++i){
+    const V2 p=arena.center(i);
+    if(p.x()>.21 && p.x()<1.86 && std::abs(p.y())>.38) arena.terrain[i].blocked=1.;
+  }
+  arena.distances();
+  const Planner plan(arena,{});
+  ASSERT_EQ(plan.links().size(),2u);
+  const auto& link=plan.links().front();
+  ASSERT_FALSE(plan.spinClear(link.exit));
+  ASSERT_TRUE(plan.fixedHeading(link.exit,link.exit,0.));
+  Navigator controller(arena,{});
+  Perception scene(arena);
+  auto m=stationary(link.entry);
+  Gimbal g;g.connected=g.want_upright=true;g.joints.roll=kPi/2;
+  double t=10.;
+  auto tick=[&](){
+    g.joints.t=m.t=t+=.02;
+    Cloud points;
+    for(double y:{-.377,.377}) for(double x=-.12;x<.13;x+=.02)
+      for(double z:{.09,.15,.19})
+        points.push_back((m.sensor.inverse()*V3(x,y,z)).cast<float>());
+    scene.observe(points,m);
+    return controller.update(m,scene,g,t);
+  };
+  ASSERT_TRUE(controller.accept({{2.6,0.},0.},t));
+  for(int k=0;k<24;++k) tick();
+  ASSERT_EQ(controller.phase(),Phase::fold);
+  g.want_upright=false;g.joints.roll=0.;g.ack_up=false;g.ack_t=t;
+  for(int k=0;k<12;++k) tick();
+  ASSERT_EQ(controller.phase(),Phase::cross);
+  m=stationary(link.exit);
+  for(int k=0;k<14;++k) tick();
+  ASSERT_EQ(controller.phase(),Phase::raise);
+  controller.hold();
+  g.ack_up=g.want_upright=true;g.ack_t=t+.1;g.joints.roll=kPi/2;
+  for(int k=1;k<=650;++k){
+    g.joints.t=t+k*.01;
+    controller.observeLift(g,g.joints.t);
+  }
+  {
+    auto held=controller;
+    auto arm=g;
+    auto pose=stationary(link.exit+V2(.085,0.));
+    Perception recovered(arena);
+    arm.joints.t=pose.t=t+6.52;
+    held.observeLift(arm,pose.t);
+    recovered.observe({},pose);
+    const auto cmd=held.update(pose,recovered,arm,pose.t);
+    EXPECT_FALSE(cmd.abort);
+    EXPECT_EQ(held.phase(),Phase::raise);
+    EXPECT_EQ(held.detail(),"VERIFY_EXIT_CHORD");
+    EXPECT_NEAR(cmd.world.x(),-.085,1.e-8);
+    EXPECT_NEAR(cmd.world.y(),0.,1.e-8);
+    EXPECT_DOUBLE_EQ(cmd.yaw_rate,0.);
+    EXPECT_FALSE(plan.liftChord(link.exit,link.exit+V2(0.,.09),0.,0.,V2::Zero()));
+    EXPECT_FALSE(plan.liftChord(link.exit,link.exit+V2(.13,0.),0.,0.,V2::Zero()));
+    EXPECT_FALSE(plan.liftChord(link.exit,link.exit+V2(.05,0.),0.,.12,V2::Zero()));
+    EXPECT_FALSE(plan.liftChord(link.exit,link.exit+V2(.05,0.),0.,0.,V2(.15,0.)));
+  }
+  for(double shift:{.015,.090}){
+    auto held=controller;
+    auto arm=g;
+    auto pose=stationary(link.exit+V2(0.,shift));
+    Perception recovered(arena);
+    for(int k=0;k<15;++k){
+      pose.velocity.x()=k<5?.082:0.;
+      arm.joints.t=pose.t=t+6.52+.02*k;
+      held.observeLift(arm,pose.t);
+      recovered.observe({},pose);
+      const auto cmd=held.update(pose,recovered,arm,pose.t);
+      EXPECT_TRUE(cmd.world.isZero());
+      EXPECT_DOUBLE_EQ(cmd.yaw_rate,0.);
+      if(shift>.06){
+        EXPECT_TRUE(cmd.abort);
+        EXPECT_EQ(held.interlock(),"EXIT_CLEARANCE");
+        break;
+      }
+      ASSERT_FALSE(cmd.abort);
+      if(k<9){EXPECT_EQ(held.phase(),Phase::raise);}
+      if(held.phase()==Phase::plan) break;
+    }
+    if(shift<.06){EXPECT_EQ(held.phase(),Phase::plan);}
   }
 }
 
@@ -5001,6 +8378,41 @@ TEST(Passage, NoChassisSpinWhileLiftingEvenAfterAcknowledgement){
   m=stationary(link.exit);
   for(int k=0;k<14;++k) step();
   ASSERT_EQ(controller.phase(),Phase::raise);
+  // Simulate a localization hold extending beyond the lift deadline.
+  // Require a timely acknowledgement, uninterrupted encoder coverage
+  // and a newly observed safe exit before ending the lift.
+  for(int scenario:{0,1,2,3}){
+    auto held=controller;
+    auto pose=m;
+    auto arm=g;
+    Perception recovered(arena);
+    arm.ack_up=arm.want_upright=true;
+    arm.ack_t=t+(scenario==2?6.05:.1);
+    arm.joints.roll=kPi/2;
+    if(scenario!=3) held.hold();
+    for(int k=1;k<=650;++k){
+      arm.joints.t=t+k*.01;
+      if(scenario!=1) held.observeLift(arm,arm.joints.t);
+    }
+    for(int k=0;k<8;++k){
+      pose.t=t+6.52+k*.02;
+      arm.joints.t=pose.t;
+      if(scenario!=1) held.observeLift(arm,pose.t);
+      recovered.observe({},pose);
+      const auto cmd=held.update(pose,recovered,arm,pose.t);
+      EXPECT_DOUBLE_EQ(cmd.yaw_rate,0.);
+      EXPECT_TRUE(cmd.world.isZero());
+      if(scenario!=0){
+        EXPECT_TRUE(cmd.abort);
+        EXPECT_EQ(held.detail(),"RAISE_TIMEOUT");
+        break;
+      }
+      ASSERT_FALSE(cmd.abort);
+      if(k<4){EXPECT_EQ(held.phase(),Phase::raise);}
+      if(held.phase()==Phase::plan) break;
+    }
+    if(scenario==0){EXPECT_EQ(held.phase(),Phase::plan);}
+  }
   g.ack_up=true;g.want_upright=true;g.joints.roll=.45;
   EXPECT_EQ(step().yaw_rate,0.); // stale command response
   g.ack_t=t;g.joints.roll=.06;

@@ -24,9 +24,12 @@ import time
 import traceback
 
 import circuit
-from actors import Actor, SCENARIOS, ENTRANCE_TESTS, COURSE_ACTORS
+import field_trace
+from encoder_log import EncoderReader, compare_recorders
+from actors import Actor, SCENARIOS, ENTRANCE_TESTS, COURSE_ACTORS, FIELD_ONLY
+from challenge import ready_after_spawn
 from criteria import vehicle_passed, hold_metrics, shadow_metrics
-from dropout import STREAMS, channels, grade
+from dropout import STREAMS, TRANSFER, channels, grade
 from priors import names, default_prior
 import psutil
 import rclpy
@@ -48,6 +51,20 @@ ROOT = HERE.parents[1]
 SPEC_FILE = HERE.parent/"baseline/protocol.json"
 PROTOCOL = json.loads(SPEC_FILE.read_text())
 COURSES = {"baseline": PROTOCOL["route"], **json.loads((HERE/"routes.json").read_text())}
+COURSES["manual_patrol"] = [
+    ["outbound", 5.35, .12], ["northeast", 8.85, 3.92], ["revisit", 6.6, 1.5],
+    ["south", 5.32, -3.05], ["southeast", 6.31, -5.2],
+    ["cross", 2.19, -3.51], ["southwest", -.07, -6.19],
+    ["west", .06, -4.12], ["return", 2.2, .05], ["home", 0., 0.]]
+COURSES["manual_loop"] = [["outbound", 4.7, .05], ["return", 2.5, .35], ["home", 0., 0.]]
+COURSES["manual_terrace"] = [["approach", 2.2, 0.], ["climb", 2.2, 3.4], ["upper", 3.9, 3.45],
+                             ["descend", 4., 0.], ["home", 0., 0.]]
+COURSES["manual_circuit_edge"] = COURSES["manual_terrace"][:-1] + [
+    ["south", 5.25, -3.2], ["far", 4.8, -5.25], ["west", 1.85, -3.05], ["home", 0., 0.]]
+# Keep the initial edge goal reproducible. It was only 0.32 m from a surveyed
+# low obstacle, insufficient for a full stationary spin of this robot.
+COURSES["manual_circuit"] = [(["far", 5.3, -5.25] if goal[0] == "far" else goal)
+                             for goal in COURSES["manual_circuit_edge"]]
 SIM = [str(ROOT/"simulation/sim"), "run", "world:=RMUC2027", "gui:=false", "gimbal_panel:=false",
        "navigation_mode:=minco", "use_ground_truth_odom:=false", "hardware_acceleration:=true"]
 monotonic = time.monotonic
@@ -106,7 +123,8 @@ def digest(path):
 
 
 OBSERVER_HASHES = {name: digest(HERE/name) for name in
-                   ("run.py", "circuit.py", "actors.py", "routes.json", "dropout.py", "criteria.py", "challenge.py", "priors.py")}
+                   ("run.py", "circuit.py", "actors.py", "routes.json", "dropout.py", "criteria.py",
+                    "challenge.py", "priors.py", "encoder_log.py")}
 
 
 def dump(path, obj):
@@ -187,16 +205,26 @@ class Score:
         self.trial, self.out = trial, out
         self.node = rclpy.create_node("sentry_evaluation",
                                       parameter_overrides=[Parameter("use_sim_time", value=True)])
+        self.wait_timeout = .04
+        if trial.get("pool", {}).get("wait_mode") == "steady":
+            from rclpy.clock import Clock, ClockType
+            # A finite timeout causes rclpy to construct a fresh ROS timer
+            # on every wait-set rebuild. Keep a single 40 ms wakeup for
+            # process/deadline checks, independent of the simulation clock.
+            self.wakeup = self.node.create_timer(.04, lambda: None, clock=Clock(
+                clock_type=ClockType.STEADY_TIME))
+            self.wait_timeout = None
         self.client = ActionClient(self.node, NavigateToPose, "/navigate_to_pose")
         self.buffer = Buffer(cache_time=Duration(seconds=80))
         self.listener = TransformListener(self.buffer, self.node)
         self.truth, self.diagnostics, self.commands = [], [], []
+        self.saved_diagnostics = 0
         self.resources = []
         self.actor = None
         self.process = psutil.Process(nav.pid)
         self.last_sample = monotonic()
         self.process.cpu_percent()
-        self.node.create_subscription(Odometry, "/ground_truth/odometry", self.truth.append,
+        self.node.create_subscription(Odometry, "/ground_truth/odometry", self.score_pose,
                                       qos_profile_sensor_data)
         self.node.create_subscription(String, "/sentry/status", self.status, 100)
         self.node.create_subscription(Twist, "/cmd_vel", self.command, 10)
@@ -204,18 +232,34 @@ class Score:
         self.node.create_subscription(Odometry, "/odometry", self.odom_sample, 100)
         self.joints = []
         self.encoder_log = None
-        if trial["cad"]:
+        self.recorder = EncoderReader(out/"observer.native") if trial.get("joint_recorder") == "native" else None
+        if trial["cad"] and not self.recorder:
             # The independent observer may spend several milliseconds
             # processing TF or a fleet. A five-message queue can then lose
             # a whole 1 kHz burst. Retain the publisher's best-effort QoS.
             encoder_qos = copy.copy(qos_profile_sensor_data)
             encoder_qos.depth = 400
             self.node.create_subscription(JointState, "/joint_states", self.joint, encoder_qos)
-            if trial["encoder_only"] or (trial["drop"] and "joints" in channels(trial["drop"][0])):
+            if trial["encoder_only"] or trial.get("sensor_profile") or (
+                    trial["drop"] and "joints" in channels(trial["drop"][0])):
                 # CAD-only trials retain the original 1 kHz samples without
                 # recording point clouds. Keep the same passive channel
                 # alongside a full journal during a joint relay fault.
                 self.encoder_log = bytearray(b"RM27ENC1")
+
+    def score_pose(self, msg):
+        # Only the observer transforms truth. Goals, TF and node configuration
+        # always use the native SLAM frame, even for the cold start.
+        origin = self.trial.get("scoring_origin")
+        if origin:
+            pose = msg.pose.pose
+            p, q = pose.position, pose.orientation
+            x, y = p.x-origin["x"], p.y-origin["y"]
+            c, s = math.cos(origin["yaw"]), math.sin(origin["yaw"])
+            p.x, p.y, p.z = c*x+s*y, -s*x+c*y, p.z-origin["z"]
+            c, s = math.cos(origin["yaw"]/2), math.sin(origin["yaw"]/2)
+            q.x, q.y, q.z, q.w = c*q.x+s*q.y, c*q.y-s*q.x, c*q.z-s*q.w, c*q.w+s*q.z
+        self.truth.append(msg)
 
     def odom_sample(self, msg):
         stamp = seconds(msg)
@@ -271,7 +315,7 @@ class Score:
                 self.resources.append([self.now(), self.process.cpu_percent(),
                                        self.process.memory_info().rss/2**20])
                 self.last_sample = wall
-            rclpy.spin_once(self.node, timeout_sec=.04)
+            rclpy.spin_once(self.node, timeout_sec=self.wait_timeout)
         return True
 
     def startup(self, start):
@@ -289,13 +333,28 @@ class Score:
         inputs = sorted(name for name, _ in
                         self.node.get_subscriber_names_and_types_by_node("sentry_navigation", "/"))
         self.trial["subscriptions"] = inputs
+        if self.trial.get("drive_delay_ms"):
+            link_inputs = sorted(name for name, _ in
+                self.node.get_subscriber_names_and_types_by_node("sentry_drive_delay", "/"))
+            self.trial["drive_subscriptions"] = link_inputs
+            if set(link_inputs)-{"/parameter_events"} != {"/clock", "/transfer/drive"}:
+                raise RuntimeError("unexpected drive delay inputs "+str(link_inputs))
         sensors = {"/clock", "/joint_states", "/livox/imu", "/sim/gimbal/state", "/velodyne_points"}
+        if self.trial.get("sensor_profile"):
+            sensors = (sensors - TRANSFER.keys()) | set(TRANSFER.values())
+            relay_inputs = sorted(name for name, _ in
+                self.node.get_subscriber_names_and_types_by_node("sentry_sensor_fixture", "/"))
+            if set(relay_inputs) - {"/parameter_events"} != set(TRANSFER) | {"/clock"}:
+                raise RuntimeError("unexpected sensor fixture inputs "+str(relay_inputs))
+            self.trial["sensor_subscriptions"] = relay_inputs
         if self.trial.get("drop") or self.trial.get("boot_shadow"):
             shadow = bool(self.trial.get("boot_shadow"))
             relay_expected = {"/clock", "/sentry/status"}
             if shadow:
                 relay_expected.add("/joint_states")
             for source, relay in channels("lidar" if shadow else self.trial["drop"][0]).values():
+                if self.trial.get("sensor_profile"):
+                    source = TRANSFER.get(source, source)
                 sensors.remove(source)
                 sensors.add(relay)
                 relay_expected.add(source)
@@ -328,6 +387,8 @@ class Score:
                     yaw_deg=math.degrees(math.remainder(pose[3]-heading(ref.orientation), 2*math.pi)))
 
     def measure(self, name, records, x, y, until, writer):
+        if self.recorder:
+            self.recorder.read_into(self.joints)
         path, peak, errors, angles, heights = [], [], [], [], []
         live_errors = []
         for msg in records:
@@ -410,14 +471,60 @@ class Score:
         try:
             if not self.wait(client.service_is_ready, monotonic()+5):
                 raise TimeoutError("relocalization service")
+            # An action result can precede the last parking correction on
+            # the delayed driver topic. The opt-in stationary trial records
+            # this wait separately, using commands and sensors only.
+            stationary = self.trial.get("stationary_recovery", False)
+            ready = self.now()
+            if stationary:
+                brake = self.node.create_client(Trigger, "/sentry/prepare_relocalization")
+                deadline = monotonic()+5
+                try:
+                    if not self.wait(brake.service_is_ready, deadline):
+                        raise TimeoutError("pre-relocalization service")
+                    while True:
+                        attempt = self.now()
+                        sent = len(self.commands)
+                        response = brake.call_async(Trigger.Request())
+                        if not self.wait(response.done, deadline):
+                            raise TimeoutError("pre-relocalization request")
+                        if response.result().success:
+                            break
+                        if response.result().message == "busy" or not self.wait(
+                                lambda: self.now()-attempt >= .1, deadline):
+                            raise RuntimeError("pre-relocalization " + response.result().message)
+                finally:
+                    self.node.destroy_client(brake)
+
+                def quiet():
+                    last = self.diagnostics[-1]
+                    now = self.now()
+                    if (now-attempt < .12 or len(self.commands) == sent or
+                            any(self.commands[-1][1:]) or last["t"] < attempt):
+                        return False
+                    for t, x, y, w in reversed(self.commands):
+                        if t < now-.12:
+                            break
+                        if abs(x)+abs(y)+abs(w)>1.e-6:
+                            return False
+                    return (last["trusted"] and
+                            last["phase"] == "IDLE" and
+                            -.02 <= now-last["t"] < .15 and
+                            math.hypot(*last.get("velocity", (math.inf,))) < .09 and
+                            abs(last.get("chassis_wz", math.inf)) < .09 and
+                            not any(last["cmd"]))
+                if not self.wait(quiet, deadline):
+                    raise TimeoutError("pre-relocalization braking")
             count = self.diagnostics[-1]["acquired"]
+            fixes = self.diagnostics[-1].get("anchored_fixes", 0)
             begin = self.now()
             response = client.call_async(Trigger.Request())
             if not self.wait(response.done, monotonic()+5) or not response.result().success:
                 raise RuntimeError("relocalization request failed")
             def done():
                 last = self.diagnostics[-1]
-                return last["trusted"] and last["acquired"] > count
+                return (last["trusted"] and last["acquired"] > count and
+                        (not stationary or last["upright"]))
             if not self.wait(done, monotonic()+35):
                 raise TimeoutError("relocalization")
             first = self.diagnostics[-1]
@@ -426,6 +533,9 @@ class Score:
             speeds = [math.hypot(vx, vy) for t, vx, vy, _ in self.commands if t >= begin]
             event = dict(after=label, time_s=first["t"]-begin, attempts=first["acquired"]-count,
                          max_linear_cmd=max(speeds, default=0.), **self.position_error(first))
+            if stationary:
+                event.update(preparation_s=begin-ready,
+                             anchored=first.get("anchored_fixes", 0)>fixes)
             self.trial.setdefault("recovery", []).append(event)
             if event["max_linear_cmd"] > 1.e-6:
                 raise RuntimeError("translation during relocalization")
@@ -493,8 +603,31 @@ class Score:
             self.actor.begin(start)
         wall = monotonic()
         first = len(self.truth)-1
+        # In the explicit burst tests a waypoint can become due while
+        # the previous stop is still safe but the pose has just expired.
+        # Queue *before* dispatch. Keep the original sim/wall budgets and
+        # never replay a request that has already reached the server.
+        sent = None
+        if (self.trial.get("real_trace") in ("moving", "handoff") and
+                not field_trace.ready_for_goal(self.diagnostics, start)):
+            pause = self.trial.get("field_pause")
+            if pause is not None and "queued" not in pause:
+                pause["queued"] = start
+            def releasable():
+                now = self.now()
+                return (now-start >= PROTOCOL["leg_sim_s"] or
+                        field_trace.ready_for_goal(self.diagnostics, now, waiting_since=start))
+            if (not self.wait(releasable, wall+PROTOCOL["leg_wall_s"]) or
+                    self.now()-start >= PROTOCOL["leg_sim_s"]):
+                return dict(name=name, status="TIMEOUT", reason="GOAL_WAIT_FOR_POSE", passed=False,
+                            start=start, finish=self.now(), sim_s=self.now()-start, wall_s=monotonic()-wall)
+            sent = self.now()
+            request.pose.header.stamp = self.node.get_clock().now().to_msg()
+            if pause is not None and pause.get("queued") == start:
+                pause.update(end=sent, sent=sent)
         confirmation = self.client.send_goal_async(request)
-        if not self.wait(confirmation.done, wall+10):
+        ack_deadline = wall+10 if sent is None else min(monotonic()+10, wall+PROTOCOL["leg_wall_s"])
+        if not self.wait(confirmation.done, ack_deadline):
             raise TimeoutError("acknowledgement")
         goal = confirmation.result()
         if not goal.accepted:
@@ -518,6 +651,8 @@ class Score:
         if not self.wait(lambda: self.now() >= until, monotonic()+12):
             raise TimeoutError("settling window")
         scores = self.measure(name, self.truth[first:], x, y, until, writer)
+        if sent is not None:
+            scores.update(sent=sent, queued_s=sent-start)
         final_yaw = heading(self.truth[-1].pose.pose.orientation)
         scores["goal_yaw_rad"] = yaw
         scores["endpoint_yaw_deg"] = abs(math.degrees(math.remainder(final_yaw-yaw, 2*math.pi)))
@@ -534,8 +669,25 @@ class Score:
         self.startup(start)
         if fixture:
             self.actor = Actor(self, launch, fixture)
-            if not self.wait(self.actor.ready, monotonic()+20):
+            created, deadline = self.now(), monotonic()+20
+            if not self.wait(self.actor.ready, deadline):
                 raise TimeoutError("vehicle odometry")
+            # Gazebo may pause scans while adding meshes. Check sensor health
+            # before starting both clocks. Never retry a dispatched action.
+            if self.trial.get("sensor_profile"):
+                ready_at = self.now()
+                if not self.wait(lambda: self.diagnostics and ready_after_spawn(
+                        self.diagnostics[-1], created, self.now()), deadline):
+                    raise TimeoutError("sensor recovery after vehicle spawn")
+                self.trial["actor_sensor_wait_s"] = self.now()-ready_at
+            # A short encounter can finish before the first qualified
+            # one-second tracking interval after t=10. Start both action
+            # clocks together after warmup, never extend a dispatched leg.
+            if self.trial.get("field_warmup"):
+                if not self.wait(lambda: self.now() >= 10. and self.diagnostics and ready_after_spawn(
+                        self.diagnostics[-1], created, self.now()), monotonic()+40):
+                    raise TimeoutError("no trusted pose after field warmup")
+                self.trial["field_ready_s"] = self.now()
         with (self.out/"trace.csv").open("w") as f:
             rows = csv.writer(f)
             fields = ["leg", "ros_s", "x_m", "y_m", "z_m", "yaw", "speed", "xy_error",
@@ -567,6 +719,36 @@ class Score:
                             break
                 if leg["status"] != "SUCCEEDED":
                     break
+                if (self.trial.get("real_trace") == "handoff" and
+                        not self.trial.get("field_pause") and self.now() >= 42.):
+                    # A fixed operator schedule separate from the health
+                    # gate in target(). Neither uses the scoring pose.
+                    begin = self.now()
+                    if begin >= 58.:
+                        raise RuntimeError("missed the pre-handoff stop")
+                    self.trial["field_pause"] = dict(begin=begin, after=leg["name"])
+                    if not self.wait(lambda: self.now() >= 61., monotonic()+100):
+                        raise TimeoutError("scheduled handoff")
+                station = self.trial["course"] in ("mirror_west", "mirror_east")
+                if (self.trial.get("real_trace") == "blocked" and
+                        not self.trial.get("field_pause") and
+                        (leg["name"] == "station" if station else self.now() >= 30.)):
+                    # The recorded stall coincided with MPC=BLOCKED. Use an
+                    # idle interval between goals as a stationary proxy.
+                    # No access to a scored pose or extension of any action.
+                    begin = self.now()
+                    if begin >= 58.:
+                        raise RuntimeError("missed the pre-burst stop")
+                    self.trial["field_pause"] = dict(begin=begin, after=leg["name"])
+                    # A dedicated mirror stop has no travelling action
+                    # pending. Fail it after ten extra simulated seconds
+                    # of observation so a permanent ambiguity cannot fill
+                    # the sensor journal with identical untrusted scans.
+                    if (not self.wait(lambda: (self.now() >= 72. and self.diagnostics[-1]["trusted"])
+                                      or (station and self.now() >= 82.), monotonic()+120)
+                            or not self.diagnostics[-1]["trusted"]):
+                        raise TimeoutError("no trusted state after the onboard burst")
+                    self.trial["field_pause"]["end"] = self.now()
                 if self.trial["relocalize"]:
                     self.relocalize(leg["name"])
         if self.actor and fixture in COURSE_ACTORS:
@@ -630,8 +812,24 @@ class Score:
         trial = self.trial
         return (trial["cancel_in_gate"] or trial["cancel_in_gap"]) and not trial.get("interruption")
 
-    def save(self):
+    def save(self, final=False):
         self.trial.update(resources=self.resources)
+        if final and self.trial.get("stationary_recovery") and self.truth:
+            # The normal per-leg trace ends before the manual restart.
+            # Keep a small, observer-only reference for offline replay.
+            # No consumer in the live estimator or command source.
+            path = self.out/"station_score.bin"
+            with path.open("wb") as stream:
+                stream.write(b"RM27REF1")
+                prior = -1.
+                for msg in self.truth:
+                    t = seconds(msg)
+                    if t <= prior:
+                        continue
+                    p = msg.pose.pose.position
+                    stream.write(struct.pack("<5d", t, p.x, p.y, p.z, heading(msg.pose.pose.orientation)))
+                    prior = t
+            self.trial["station_score"] = digest(path)
         if hasattr(self, "cpu_start") and self.now() > self.cpu_start:
             with contextlib.suppress(psutil.Error):
                 used = self.process.cpu_times()
@@ -639,10 +837,18 @@ class Score:
                                                 (used.system-self.first_cpu.system))/(self.now()-self.cpu_start)
         self.trial["command_samples"] = len(self.commands)
         temp = self.out/"status.tmp"
-        with temp.open("w") as f:
-            for d in self.diagnostics:
+        status = self.out/"status.jsonl"
+        # Diagnostics are immutable observations. Serialize only new rows
+        # during a batch checkpoint; seal the entire stream atomically at
+        # the end. This avoids repeatedly pausing the action client.
+        incremental = bool(self.trial.get("pool") and not final)
+        start = self.saved_diagnostics if incremental else 0
+        with (status if incremental else temp).open("a" if start else "w") as f:
+            for d in self.diagnostics[start:]:
                 print(json.dumps(d, separators=(",", ":")), file=f)
-        temp.replace(self.out/"status.jsonl")
+        self.saved_diagnostics = len(self.diagnostics)
+        if not incremental:
+            temp.replace(status)
         dump(self.out/"trial.json", self.trial)
 
 
@@ -650,7 +856,10 @@ def verify_map(folder):
     sys.path.insert(0, str(ROOT/"tools"))
     from terrain import sha
     m = json.loads((folder/"terrain.json").read_text())
-    if m["builder"] != sha(ROOT/"tools/terrain.py"):
+    if m["mode"] == "slam":
+        if m.get("sources") or m["builder"] != sha(ROOT/"tools/slam_export.py"):
+            raise RuntimeError("invalid manual map or changed SLAM exporter")
+    elif m["builder"] != sha(ROOT/"tools/terrain.py"):
         raise RuntimeError("terrain builder changed, use tools/nav build")
     if m["mode"] == "adapted":
         builders = {"fusion_builder": "adapt.py", "foreground_builder": "background.py",
@@ -688,6 +897,8 @@ def trial(args, out, snapshot, terrain, map_hash):
     params = out/"navigation.yaml"
     shutil.copyfile(snapshot/params.name,params)
     command = [str(node), "--ros-args", "--params-file", str(params), "-p", f"terrain:={terrain}"]
+    if meta["mode"] == "slam":
+        command += ["-p", "team_side:=0"]
     if args.shortest:
         command += ["-p", "shortest_distance:=true"]
     command += ["-p", "cuda_search:=" + str(args.cuda).lower()]
@@ -706,9 +917,49 @@ def trial(args, out, snapshot, terrain, map_hash):
         command += ["-p", "stop_journal:=true"]
     if args.views:
         command += ["-p", "view_journal:=true"]
+    if args.timed:
+        command += ["-p", "timed_journal:=true"]
+    remaps = dict(TRANSFER) if args.sensor_profile else {}
+    if args.drive_delay_ms:
+        remaps["/cmd_vel"] = "/transfer/drive"
+        link = [str(snapshot/"sentry_drive_delay"), "--ros-args", "-p", "use_sim_time:=true",
+                "-p", "delay_ms:="+str(args.drive_delay_ms)]
+        command += ["-p", "additional_drive_latency_s:="+str(args.drive_estimate_ms*.001)]
     if args.drop or args.boot_shadow:
-        for source, relay in channels("lidar" if args.boot_shadow else args.drop[0]).values():
-            command += ["-r", f"{source}:={relay}"]
+        remaps.update(channels("lidar" if args.boot_shadow else args.drop[0]).values())
+    for source, relay in remaps.items():
+        command += ["-r", f"{source}:={relay}"]
+    if args.sensor_profile:
+        command += ["-p", "filter_snapshot_body:=true"]
+        if not args.flatten_time:
+            command += ["-p", "minimum_exposure_s:=0.07"]
+        if args.sensor_profile == "driver":
+            command += ["-p", "livox_dual:=true", "-p", "driver_roll_rad:=0.5235987755982988"]
+        if args.sensor_profile != "rolling":
+            # Nominal fixture calibration only. Do not transplant this to a vehicle.
+            command += ["-p", "imu_accel_unit:=g", "-p", "imu_clock_offset_s:=-0.002",
+                        "-p", "imu_position_in_lidar_m:=[0.011,0.04223,-0.02656]",
+                        "-p", "imu_rpy_in_lidar_rad:=[0.012,-0.021,0.025]"]
+        model = [str(snapshot/"sentry_sensor_model"), "--ros-args", "-p", "use_sim_time:=true",
+                 "-p", "profile:="+args.sensor_profile, "-p", "seed:="+str(args.sensor_seed),
+                 "-p", "flatten_time:="+str(args.flatten_time).lower()]
+    if args.real_trace:
+        dump(out/"field_schedule.json", args.field_plan)
+        model += ["-p", "field_schedule:=field_schedule.json"]
+        if args.drive_delay_ms:
+            link += ["-p", "field_timing:=true"]
+        command += ["-p", "record_arrivals:=true", "-p", "verify_hold_lift:=true",
+                    "-p", "check_initial_wall:=true", "-p", "field_grade_control:=true",
+                    "-p", "field_stop_correction:=true", "-p", "field_travel_guard:=true",
+                    "-p", "field_return_checks:=true"]
+        if not args.no_delayed_overlap:
+            command += ["-p", "check_delayed_overlap:=true"]
+        if not args.no_imu_bracket:
+            command += ["-p", "bounded_imu_interval:=true"]
+        if args.landing_limit is not None:
+            command += ["-p", "downhill_landing_limit:="+str(args.landing_limit)]
+        if args.relocalize:
+            command += ["-p", "stationary_recovery:=true"]
     spec = dict(course=args.course, actor=args.actor, route=args.route, legs=[], map=meta,
                 sampling=args.sampling, dense_journal=args.dense, stop_journal=args.stops, view_journal=args.views,
                 map_name=args.map, gate_speed=args.gate_speed, shortest=args.shortest, cuda=args.cuda,
@@ -721,15 +972,53 @@ def trial(args, out, snapshot, terrain, map_hash):
                 sim=sim_command, command=command, protocol=digest(SPEC_FILE), config=digest(params),
                 code=digest(node), observer=OBSERVER_HASHES, terrain=digest(terrain/"terrain.json"),
                 sim_digest=digest(Path(os.environ["RM27_SIM_PREFIX"]).parent/"SHA256SUMS"))
+    if args.pool:
+        spec["pool"] = dict(**args.pool, partition=os.environ["GZ_PARTITION"])
+        recorder = args.pool.get("joint_recorder", "python")
+        if recorder != "python" and args.cad and (not args.record or args.sensor_profile or
+                                                (args.drop and "joints" in channels(args.drop[0]))):
+            spec.update(joint_recorder=recorder, recorder_code=digest(snapshot/"sentry_joint_recorder"))
+    if args.sensor_profile:
+        spec.update(sensor_profile=args.sensor_profile, sensor_seed=args.sensor_seed,
+                    flatten_time=args.flatten_time, timed_journal=args.timed,
+                    sensor_command=model, sensor_code=digest(Path(model[0])))
+    if args.real_trace:
+        spec.update(real_trace=args.real_trace, field_source=args.field_plan["source_sha256"],
+                    delayed_overlap=not args.no_delayed_overlap, field_code=args.field_code,
+                    bounded_imu=not args.no_imu_bracket, verify_hold_lift=True, field_stop_correction=True,
+                    field_return_checks=True,
+                    field_offset_s=args.trace_offset_s, field_travel_guard=True,
+                    field_schedule=digest(out/"field_schedule.json"))
+        if args.landing_limit is not None:
+            spec["landing_limit"] = args.landing_limit
+        if args.field_warmup:
+            spec["field_warmup"] = True
+        if args.relocalize:
+            spec["stationary_recovery"] = True
+            spec["prepare_relocalization"] = True
+    if args.drive_delay_ms:
+        spec.update(drive_delay_ms=args.drive_delay_ms, drive_estimate_ms=args.drive_estimate_ms,
+                    drive_command=link, drive_code=digest(Path(link[0])))
+    if meta["mode"] == "slam" and args.mode == "evaluate":
+        # A fixed, initial-only alignment from a separate mapping run.
+        survey = ROOT/".work"/"slam"/terrain.name.removeprefix("slam-")
+        audit = json.loads((survey/"score.json").read_text())
+        if any(audit["inputs"][k] != value for k, value in meta["slam_inputs"].items()):
+            raise RuntimeError("mismatched SLAM score and navigation map")
+        spec["scoring_origin"] = audit["world_from_map"]
     dump(out/"trial.json", spec)
     print(out, "ROS_DOMAIN_ID="+str(domain), flush=True)
     observer = None
     start = monotonic()
+    observer_start = time.process_time()
     forced = []
     helpers = {}
     with contextlib.ExitStack() as stack:
         def launch(cmd, log, env=None):
             stream = stack.enter_context((out/log).open("w"))
+            controls = (args.pool or {}).get("affinity", {}).get("control")
+            if controls and log in ("drive_delay.log", "nav.log", "sensor_model.log"):
+                cmd = ["taskset", "-c", ",".join(map(str, controls)), *cmd]
             process = subprocess.Popen(cmd, stdout=stream, stderr=subprocess.STDOUT,
                                        cwd=out, start_new_session=True, env=env)
             if log not in ("sim.log", "nav.log"):
@@ -737,12 +1026,22 @@ def trial(args, out, snapshot, terrain, map_hash):
             stack.callback(close, process, log == "sim.log", forced, log)
             return process
         sim = launch(sim_command, "sim.log", sim_env)
+        if "joint_recorder" in spec:
+            launch([str(snapshot/"sentry_joint_recorder")], "encoder.log", cpu_navigation_env())
+        if args.drive_delay_ms:
+            launch(link, "drive_delay.log", cpu_navigation_env())
+        if args.sensor_profile:
+            launch(model, "sensor_model.log", cpu_navigation_env())
         if args.drop:
-            launch([sys.executable, str(snapshot/"dropout.py"), *args.drop, str(out/"drop.json")],
-                   "transport.log")
+            transport = [sys.executable, str(snapshot/"dropout.py"), *args.drop, str(out/"drop.json")]
+            if args.sensor_profile:
+                transport.append("--from-fixture")
+            launch(transport, "transport.log")
         if args.boot_shadow:
             launch([sys.executable, str(snapshot/"dropout.py"), "boot-shadow",
-                    *map(str,args.boot_shadow), str(out/"shadow.json")], "shadow.log")
+                    *map(str,args.boot_shadow), str(out/"shadow.json")] +
+                   (["--from-fixture"] if args.sensor_profile else []) +
+                   (["--driver"] if args.sensor_profile == "driver" else []), "shadow.log")
         nav = launch(command, "nav.log", None if args.cuda else cpu_navigation_env())
         try:
             if args.mode == "run":
@@ -760,7 +1059,9 @@ def trial(args, out, snapshot, terrain, map_hash):
             traceback.print_exc()
         finally:
             if observer:
-                observer.save()
+                observer.save(final=True)
+                if args.real_trace:
+                    field_trace.record_effects(out, args.field_plan, observer.truth, observer.commands)
                 observer.node.destroy_node()
             if rclpy.ok():
                 rclpy.shutdown()
@@ -773,10 +1074,61 @@ def trial(args, out, snapshot, terrain, map_hash):
                 wall_s=monotonic()-start)
     if (out/"sensors.bin").is_file():
         spec["journal"] = digest(out/"sensors.bin")
+    if (out/"gap_views.bin").is_file():
+        spec["gap_journal"] = digest(out/"gap_views.bin")
+    if args.drive_delay_ms:
+        link_report = out/"drive_delay.json"
+        if link_report.is_file():
+            spec["drive_model"] = json.loads(link_report.read_text())
+        actual = spec.get("drive_model", {})
+        if (actual.get("delay_ms") != args.drive_delay_ms or not actual.get("moving")
+                or actual.get("expired") != 0 or actual.get("mean_delay_ms", 0) < args.drive_delay_ms-.001):
+            spec.setdefault("error", "missing or invalid drive delay evidence")
+    if args.sensor_profile:
+        model_report = out/"sensor_model.json"
+        if model_report.is_file():
+            spec["sensor_model"] = json.loads(model_report.read_text())
+        if not spec.get("sensor_model", {}).get("published"):
+            spec.setdefault("error", "missing rolling model output")
+    if args.real_trace:
+        spec["field_evidence"] = field_trace.evidence(out)
+        if ("arrivals.bin" not in spec["field_evidence"] or
+                spec.get("sensor_model", {}).get("real_trace") != args.real_trace):
+            spec.setdefault("error", "missing onboard trace evidence")
+        elif not spec.get("error"):
+            try:
+                observed = [json.loads(row) for row in (out/"status.jsonl").read_text().splitlines()]
+                report = field_trace.audit(out, spec, observed)
+                print("ONBOARD", json.dumps(field_trace.metrics(report)), flush=True)
+                if not report["verified"]:
+                    spec["error"] = "onboard input or response check failed"
+            except (OSError, KeyError, ValueError) as exc:
+                spec["error"] = "invalid onboard trace evidence "+str(exc)
     if args.boot_shadow and (out/"shadow.json").is_file():
         record = json.loads((out/"shadow.json").read_text())
         spec["shadow_result"] = dict(shadow_metrics(record,spec),trace=digest(out/"shadow.json"))
         print("SHADOW", json.dumps(spec["shadow_result"]), flush=True)
+    if args.pool:
+        spec["observer_cpu_s"] = time.process_time()-observer_start
+    if "joint_recorder" in spec:
+        try:
+            native = out/"observer.native"
+            if observer and observer.recorder:
+                observer.recorder.read_into(observer.joints, final=True)
+            elif observer and observer.encoder_log is not None:
+                summary = compare_recorders(native, observer.encoder_log)
+                spec["encoder_comparison"] = summary
+                if summary["unequal"] or summary["common"] < max(summary["native"], summary["original"])*.99:
+                    spec.setdefault("error", "inconsistent encoder streams")
+            else:
+                raise ValueError("missing encoder observer")
+            if spec["joint_recorder"] == "native":
+                native.replace(out/"observer_joints.bin")
+                spec["observer_joints"] = digest(out/"observer_joints.bin")
+            else:
+                spec["native_encoders"] = digest(native)
+        except (OSError, ValueError) as exc:
+            spec.setdefault("error", "invalid encoder log "+str(exc))
     if observer and observer.encoder_log is not None:
         path = out/"observer_joints.bin"
         path.write_bytes(observer.encoder_log)
@@ -815,7 +1167,7 @@ def main():
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--domain", type=int)
     parser.add_argument("--map", choices=["map", *priors], metavar="PRIOR",
-                        help="map, coarse, drawing, adapted, updated or a saved learned-* generation")
+                        help="map, coarse, drawing, adapted, updated, learned-* or slam-*")
     parser.add_argument("--survey", action="store_true",
                         help="start from the perturbed drawing and capture sensor keyframes")
     parser.add_argument("--shortest", action="store_true")
@@ -828,13 +1180,36 @@ def main():
                         help="retain full lidar frames at action stops for independent restarts")
     policy.add_argument("--views", action="store_true",
                         help="retain full lidar frames while waiting for visibility (40 MiB extra budget)")
+    policy.add_argument("--timed", action="store_true",
+                        help="retain all rolling returns and offsets before body masking for short A/B tests")
     parser.add_argument("--cad", action="store_true", help="record 6D poses and retain high-rate joints for full audits, even without --record")
     parser.add_argument("--gate-speed", type=float, help="compare against a constant passage speed")
     parser.add_argument("--axis-fallback", action="store_true",
                         help="test a square-body passage if the chassis ignores yaw")
     parser.add_argument("--actor", choices=SCENARIOS)
+    parser.add_argument("--sensor-profile", choices=["rolling", "field", "centered", "stress", "sparse", "driver"],
+                        help="test-only sensor relay for rolling lidar and nonideal inputs")
+    parser.add_argument("--sensor-seed", type=int, default=None, help="random seed of the sensor fixture")
+    parser.add_argument("--real-trace", choices=field_trace.MODES,
+                        help="opt-in driver timing from onboard logs, moving is an additional stress test")
+    parser.add_argument("--no-delayed-overlap", action="store_true",
+                        help="control for --real-trace, discard all late scans without testing stationarity")
+    parser.add_argument("--no-imu-bracket", action="store_true",
+                        help="control for --real-trace, reject every calibrated IMU gap above 32 ms")
+    parser.add_argument("--landing-limit", type=float,
+                        help="optional --real-trace downhill landing speed limit (0.40..0.61 m/s)")
+    parser.add_argument("--trace-offset-s", type=int, default=0,
+                        help="shift moving or mapping burst by whole seconds (-30..60), positive is later")
+    parser.add_argument("--field-warmup", action="store_true",
+                        help="wait for t>=10 before a short --real-trace normal vehicle encounter")
+    parser.add_argument("--drive-delay-ms", type=int, default=0,
+                        help="evaluation only, delay /cmd_vel delivery by 1..40 ms")
+    parser.add_argument("--drive-estimate-ms", type=int, default=0,
+                        help="additional command latency assumed by navigation, 0..40 ms")
+    parser.add_argument("--flatten-time", action="store_true",
+                        help="negative control, hide per-point time after simulating a moving scanner")
     parser.add_argument("--drop", nargs=3, metavar=("STREAM", "PHASE", "SECONDS"),
-                        help="auxiliary loss test, lidar / imu / joints / gimbal / all (lidar, imu and joints)")
+                        help="auxiliary fault, lidar / imu / joints / gimbal / all / timing (point clock) / late (stale cloud)")
     parser.add_argument("--relocalize", action="store_true", help="repeat registration after each goal")
     parser.add_argument("--hold-seconds", type=float, help="extra stationary observation after the last goal")
     parser.add_argument("--boot-shadow", nargs=2, type=float, metavar=("WIDTH_DEG", "CENTRE_DEG"),
@@ -843,12 +1218,53 @@ def main():
     cancel.add_argument("--cancel-in-gate", action="store_true", help="cancel, hold folded and reissue the first passage")
     cancel.add_argument("--cancel-in-gap", action="store_true", help="cancel and resume in an upright diagonal gap")
     args = parser.parse_args()
+    if args.field_warmup and not (args.real_trace == "normal" and args.actor):
+        parser.error("--field-warmup requires --real-trace normal with an actor")
+    if args.landing_limit is not None and not (args.real_trace and .40 <= args.landing_limit <= .61):
+        parser.error("--landing-limit requires --real-trace and a value between 0.40 and 0.61 m/s")
+    if (args.no_delayed_overlap or args.no_imu_bracket or args.trace_offset_s) and not args.real_trace:
+        parser.error("field trace controls require --real-trace")
+    if args.real_trace:
+        if (args.sensor_profile != "driver" or args.mode != "evaluate" or args.drop or
+                args.boot_shadow or args.flatten_time or args.cancel_in_gap or args.cancel_in_gate or
+                ((args.relocalize or args.hold_seconds) and args.real_trace != "normal")):
+            parser.error("--real-trace needs evaluate --sensor-profile driver without other fault modes")
+        station = args.real_trace == "blocked" and args.course in ("mirror_west", "mirror_east")
+        if (args.real_trace in ("blocked", "moving", "tracking", "handoff") and
+                ((args.course != "six_gate" and not station) or args.survey)):
+            parser.error("navigation trace bursts need six_gate or a blocked mirror station")
+        if args.real_trace == "mapping" and (not args.survey or args.course != "survey_all"):
+            parser.error("mapping trace needs evaluate survey_all --survey")
+        args.field_code = digest(HERE/"field_trace.py")
+        try:
+            args.field_plan = field_trace.schedule(args.real_trace, offset_s=args.trace_offset_s)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if not 0 <= args.drive_delay_ms <= 40 or not 0 <= args.drive_estimate_ms <= 40:
+        parser.error("drive delay and estimate must be in [0,40] ms")
+    if args.drive_estimate_ms and not args.drive_delay_ms:
+        parser.error("--drive-estimate-ms requires --drive-delay-ms")
+    if args.drive_delay_ms and args.mode != "evaluate":
+        parser.error("drive delay requires evaluate mode")
+    if args.sensor_profile:
+        if args.sensor_profile == "driver" and args.flatten_time:
+            parser.error("driver uses absolute point clocks. Use --timed and retrack --compare-timing")
+        if args.mode != "evaluate" or (args.boot_shadow and args.flatten_time):
+            parser.error("--sensor-profile needs evaluate and per-ray timing for --boot-shadow")
+        if args.sensor_seed is None:
+            args.sensor_seed = 27
+        if not 0 <= args.sensor_seed <= 2147483647:
+            parser.error("--sensor-seed must be a nonnegative 32-bit signed integer")
+    elif args.flatten_time or args.sensor_seed is not None:
+        parser.error("--flatten-time and --sensor-seed need --sensor-profile")
     if args.hold_seconds is not None and (
         not 1. <= args.hold_seconds <= 30. or args.mode != "evaluate" or args.actor
         or args.drop or args.survey or args.relocalize or args.cancel_in_gate or args.cancel_in_gap
     ):
         parser.error("--hold-seconds requires an ordinary evaluation and 1 to 30 seconds")
-    if args.dense or args.stops or args.views:
+    if args.timed and (not args.sensor_profile or args.flatten_time):
+        parser.error("--timed needs a sensor profile with point times")
+    if args.dense or args.stops or args.views or args.timed:
         args.record = True
     if args.boot_shadow:
         width,centre = args.boot_shadow
@@ -860,7 +1276,9 @@ def main():
         key, phase, duration = args.drop
         if args.mode != "evaluate" or args.survey or args.actor or args.relocalize or args.cancel_in_gate or args.cancel_in_gap:
             parser.error("use a separate evaluation for a transport fault")
-        if (key not in STREAMS and key != "all") or phase not in ("DRIVE", "CROSS", "NARROW"):
+        if key == "timing" and (not args.sensor_profile or args.flatten_time):
+            parser.error("a timing fault requires a sensor profile with point times")
+        if (key not in STREAMS and key not in ("all", "timing", "late")) or phase not in ("DRIVE", "CROSS", "NARROW"):
             parser.error("drop expects a sensor and DRIVE, CROSS or NARROW")
         try:
             if not .5 <= float(duration) <= 8.:
@@ -872,7 +1290,11 @@ def main():
     if args.map is None:
         args.map = default_prior(args.survey)
         print("Selected prior", args.map, flush=True)
+    if args.map.startswith("slam-") != args.course.startswith("manual_"):
+        parser.error("manual courses use local SLAM goals, pair it with --map slam-NAME")
     if args.actor:
+        if args.actor in FIELD_ONLY and not args.real_trace:
+            parser.error(f"{args.actor} requires --real-trace")
         course = COURSE_ACTORS.get(args.actor, "detour" if args.actor in ENTRANCE_TESTS else "obstacle")
         if args.course != course or args.mode != "evaluate":
             parser.error(f"use evaluate {course} --actor {args.actor}")
@@ -909,13 +1331,30 @@ def main():
         signal.signal(sig, cancel_queued)
     with tempfile.TemporaryDirectory(dir=work,prefix="queued-") as scratch, (work/"simulation.lock").open("a") as lock:
         snapshot=Path(scratch)
-        for source in (Path(os.environ["NAV_BIN"])/"sentry_node", ROOT/"config/navigation.yaml", HERE/"dropout.py"):
+        binary = Path(os.environ["NAV_BIN"])
+        config = binary/"navigation.yaml" if "RM27_BATCH_FD" in os.environ and (
+            binary/"navigation.yaml").is_file() else ROOT/"config/navigation.yaml"
+        sources = [binary/"sentry_node", config, HERE/"dropout.py"]
+        if "RM27_BATCH_FD" in os.environ and (binary/"sentry_joint_recorder").is_file():
+            sources.append(binary/"sentry_joint_recorder")
+        if args.sensor_profile:
+            sources.append(Path(os.environ["NAV_BIN"])/"sentry_sensor_model")
+        if args.drive_delay_ms:
+            sources.append(Path(os.environ["NAV_BIN"])/"sentry_drive_delay")
+        for source in sources:
             shutil.copy2(source,snapshot/source.name)
             if digest(source)!=digest(snapshot/source.name):
                 raise RuntimeError(f"Changed during snapshot: {source.name}")
         if digest(snapshot/"dropout.py")!=OBSERVER_HASHES["dropout.py"]:
             raise RuntimeError("Dropout module changed during startup")
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        # One exclusive world lease across all workers of a batch. The
+        # controller passes its open fd, never a flag to skip locking.
+        args.pool = None
+        descriptor = lock.fileno()
+        if "RM27_BATCH_FD" in os.environ:
+            from batch import inherited_lock
+            descriptor, args.pool = inherited_lock(lock, args.mode, args.domain, args.repeat)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, request_stop)
         batch = work/"runs"/(stamp+"-"+args.course+"-"+secrets.token_hex(2))

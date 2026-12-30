@@ -468,6 +468,99 @@ def phase_times(records, start, finish):
     return {f"time_{k}_s": v for k, v in seconds.items()}
 
 
+def docking_observations(samples):
+    """Sampled evidence only. A scan of another track cannot refresh the neighbour."""
+    dock = [r for r in samples if r.get("beside_track", 0) > 0 and r.get("phase") in ("DOCK", "SETTLE")]
+    if not dock:
+        return {}
+    ages = []
+    missing = 0
+    for r in dock:
+        if math.hypot(*r["cmd"][:2]) <= .02:
+            continue
+        stamp = next((o[6] for o in r.get("tracks", ()) if o[0] == r["beside_track"]), None)
+        if stamp is None or not math.isfinite(stamp) or stamp > r["t"] + .03:
+            missing += 1
+        else:
+            ages.append(max(0., r["t"] - stamp))
+    return dict(dock_samples=len(dock),
+                dock_sweeping=sum(bool(r.get("spinning")) and abs(r["joint_rates"][0]) > .8
+                                  for r in dock if r.get("joint_rates")),
+                dock_motion=len(ages) + missing, dock_unobserved=missing,
+                dock_max_age_s=max(ages, default=None))
+
+
+def sensor_diagnostics(trial, samples):
+    """Distinguish original snapshots, rolling tests, and their negative controls."""
+    last = samples[-1] if samples else {}
+    frames = {}
+    for row in samples:
+        seen = row.get("snapshots", 0) + row.get("deskewed", 0)
+        if seen:
+            frames[seen] = row
+
+    def percentile(key, p=95):
+        values = [s[key] for s in frames.values() if key in s]
+        return float(np.percentile(values, p)) if values else None
+
+    model = trial.get("sensor_model", {})
+    result = dict(sensor_profile=trial.get("sensor_profile", "snapshot"),
+                  sensor_seed=trial.get("sensor_seed"), flatten_time=trial.get("flatten_time"),
+                  sensor_code=trial.get("sensor_code"), returns_median=percentile("returns", 50),
+                  self_returns_median=percentile("self_returns", 50),
+                  exposure_median_ms=percentile("exposure_ms", 50),
+                  deskew_p95_ms=percentile("deskew_ms"), sync_p95_ms=percentile("sync_ms"),
+                  model_end_age_ms=model.get("mean_end_age_ms"), model_peak_age_ms=model.get("max_end_age_ms"),
+                  model_frames=model.get("published"), model_overload=model.get("overload"),
+                  model_predicted_pairs=model.get("predicted_pairs"), model_imu_loss=model.get("imu_loss"),
+                  model_skipped=model.get("intentional_lidar_loss"))
+    result.update(docking_observations(samples))
+    for key in ("snapshots", "deskewed", "imu_invalid", "imu_warmups", "clock_invalid", "cloud_invalid",
+                "cloud_stale", "missing_motion", "missing_geometry", "sync_waits", "scene_stops",
+                "gyro_bias", "relative_updates", "slow_checks", "slow_updates"):
+        result[key] = last.get(key)
+    if trial.get("drive_delay_ms"):
+        link = trial.get("drive_model", {})
+        delay = trial["drive_delay_ms"]
+        event = next(iter(link.get("events", ())), {})
+        result.update(drive_delay_ms=delay, drive_estimate_ms=trial.get("drive_estimate_ms"),
+                      drive_mean_ms=link.get("mean_delay_ms"), drive_peak_ms=link.get("max_delay_ms"),
+                      drive_expired=link.get("expired"), drive_frames=link.get("forwarded"),
+                      drive_code=trial.get("drive_code"), drive_dropped_motion=link.get("dropped_motion"),
+                      drive_dropped_stop=link.get("dropped_stop"), drive_first_expiry_s=event.get("t"),
+                      drive_expiry_reason=event.get("reason"), drive_expiry_age_ms=event.get("age_ms"),
+                      drive_verified=(set(trial.get("drive_subscriptions", [])) - {"/parameter_events"}
+                                      == {"/clock", "/transfer/drive"} and link.get("delay_ms") == delay
+                                      and link.get("moving", 0)>0 and link.get("expired") == 0
+                                      and link.get("mean_delay_ms", 0) >= delay-.001))
+    if trial.get("sensor_profile"):
+        flat = trial["flatten_time"]
+        mode = (last.get("snapshots", 0) > 0 and last.get("deskewed") == 0 if flat else
+                last.get("deskewed", 0) > 0 and last.get("snapshots") == 0)
+        raw = trial.get("sensor_subscriptions", trial.get("relay_subscriptions", []))
+        streams = {"imu": "/transfer/imu", "lidar": "/transfer/points",
+                   "joints": "/transfer/joints", "gimbal": "/sim/gimbal/state"}
+        relay_ok = True
+        if trial.get("drop") or trial.get("boot_shadow"):
+            key = "lidar" if trial.get("boot_shadow") else trial["drop"][0]
+            if key in ("timing", "late"):
+                key = "lidar"
+            expected = {"/clock", "/sentry/status"}
+            if trial.get("boot_shadow"):
+                expected.add("/joint_states")
+            for name in (("imu", "lidar", "joints") if key == "all" else (key,)):
+                expected.add(streams[name])
+                streams[name] = "/evaluation/received_sensor/"+name
+            relay_ok = set(trial.get("relay_subscriptions", [])) - {"/parameter_events"} == expected
+        result["sensor_verified"] = (mode and model.get("published", 0) > 0 and
+            model.get("seed") == trial["sensor_seed"] and model.get("flatten_time") is flat and
+            model.get("profile") == trial["sensor_profile"] and
+            relay_ok and set(raw) - {"/parameter_events"} ==
+            {"/clock", "/livox/imu", "/velodyne_points", "/joint_states"} and
+            set(trial.get("subscriptions", [])) - {"/parameter_events"} == {"/clock", *streams.values()})
+    return result
+
+
 def analyse(folder, openings):
     trial = json.loads((folder/"trial.json").read_text())
     if "shadow_result" in trial:
@@ -633,12 +726,26 @@ def analyse(folder, openings):
             key = f"time_{phase}_s"
             result[key] = total(key)
         result.update(checks(trial, gates, {label for label, data in trace.items() if len(data)}))
+        result.update(sensor_diagnostics(trial, samples))
+        if trial.get("real_trace"):
+            from field_trace import audit, metrics
+            result.update(metrics(audit(folder, trial, samples)))
+            if not result["field_verified"]:
+                result["evaluation_passed"] = False
+        if result.get("sensor_verified") is False or result.get("drive_verified") is False:
+            result["evaluation_passed"] = False
         result.update(braking(trace, drop))
         result["profiled_legs"] = sum("height_excess_m" in leg for leg in legs)
         if result["profiled_legs"] > 0:
             for key in ("height_variation_m", "height_excess_m", "climbs", "descents"):
                 result[key] = total(key)
         result["overlap_samples"] = sum(r.get("overlap_samples", 0) for r in actors)
+        result["actor_sensor_wait_s"] = trial.get("actor_sensor_wait_s")
+        if actors and all(row.get("actor_path_m") is not None for row in actors):
+            result["actor_path_m"] = " ".join(f"{row['actor_path_m']:.3f}" for row in actors)
+        result["max_linear_cmd_mps"] = max(
+            (math.hypot(*s["cmd"][:2]) for s in samples if len(s.get("cmd") or []) >= 2),
+            default=None)
     return result, legs, gates, actors
 
 
@@ -653,25 +760,53 @@ def table(path, rows):
             writer.writerow({k: round(v, 9) if isinstance(v, float) else v for k, v in row.items()})
 
 
+def analyse_group(task):
+    paths, openings, full, geometry_jobs = task
+    rows = [analyse(path, openings) for path in paths]
+    if not full:
+        return rows, [], []
+    from evidence import measure
+    return rows, *measure(paths, rows, openings, geometry_jobs)
+
+
+def analyse_trials(paths, openings, full, jobs):
+    """Order input and output identically irrespective of worker count."""
+    n = min(jobs, len(paths))
+    if n == 1:
+        return analyse_group((paths, openings, full, jobs))
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+    groups = [(paths[len(paths)*i//n:len(paths)*(i+1)//n], openings, full,
+               jobs//n + int(i < jobs % n)) for i in range(n)]
+    # Numerical libraries may already have started threads in this process.
+    with ProcessPoolExecutor(max_workers=n, mp_context=get_context("spawn")) as workers:
+        return tuple([item for group in results for item in group]
+                     for results in zip(*workers.map(analyse_group, groups), strict=True))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trials", nargs="+", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("-j", "--jobs", type=int, default=1,
+                        help="parallel trials, spare workers split the same CAD checks by pose")
     parser.add_argument("--full", action="store_true",
                         help="also check sealed encoder records and independent CAD measurements")
     parser.add_argument("--review", action="store_true",
                         help="write a self-contained review.html beside the CSV files")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     paths = sorted({f.parent for p in args.trials for f in
                     ([p] if p.name=="trial.json" else p.glob("**/trial.json"))})
     if not paths:
         parser.error("No trial.json files")
     openings = opening_reference()
-    rows = [analyse(path, openings) for path in paths]
+    rows, geometry, joints = analyse_trials(paths, openings, args.full, args.jobs)
     args.output.mkdir(exist_ok=True, parents=True)
     if args.full:
-        from evidence import augment
-        augment(paths, rows, openings, args.output)
+        from evidence import write
+        write(args.output, rows, geometry, joints)
     for name, data in zip(("runs", "legs", "passages", "actors"), zip(*rows)):
         entries = list(data) if name == "runs" else [item for group in data for item in group]
         table(args.output/(name+".csv"), entries)

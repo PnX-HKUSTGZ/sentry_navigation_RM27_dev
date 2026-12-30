@@ -10,13 +10,15 @@ from pathlib import Path
 from route_profiles import FIELDS, digest
 
 PROTOCOL = ("seed", "sets", "requests", "queries_sha256", "prominence_m",
-            "terrain_sha256", "sample_sha256")
+            "terrain_sha256", "sample_sha256", "drive_estimate_ms")
 IDENTITY = ("seed", "pair", "pattern", *FIELDS)
 METRICS = ("height_excess_m", "eta_s", "length_m")
 
 
 def read(folder):
     meta = json.loads((folder / "profiles.json").read_text())
+    # Older planners only produced the zero-delay profile.
+    meta.setdefault("drive_estimate_ms", 0)
     path = folder / "profiles.csv"
     with path.open(newline="") as source:
         rows = list(csv.DictReader(source))

@@ -18,6 +18,7 @@ struct Correlation::Cuda {
   int device=0;
   Ptr field=0, points=0, offsets=0, output=0;
   size_t sizes[4]{};
+  const Volume* resident=nullptr;
   template<class... A> int call(const char* name,A... a) const {
     using Fn = int(*)(A...);
     const auto f = reinterpret_cast<Fn>(dlsym(lib,name));
@@ -27,7 +28,7 @@ struct Correlation::Cuda {
     const int rc=call(name,a...);
     if(rc) throw std::runtime_error(std::string(name)+" failed ("+std::to_string(rc)+")");
   }
-  void initialize(){
+  void initialize(const Volume* fixed){
     lib=dlopen("libcuda.so.1",RTLD_NOW|RTLD_LOCAL);
     if(!lib) throw std::runtime_error("libcuda.so.1 missing");
     check("cuInit",0u);
@@ -36,6 +37,10 @@ struct Correlation::Cuda {
     check("cuCtxSetCurrent",context);
     check("cuModuleLoadData",&module,static_cast<const void*>(search_ptx));
     check("cuModuleGetFunction",&kernel,module,"correlate");
+    if(fixed && !fixed->scores.empty()){
+      reserve(field,0,fixed->scores.size(),fixed->scores.data());
+      resident=fixed;
+    }
   }
   void reserve(Ptr& p,size_t i,size_t bytes,const void* data=nullptr){
     if(sizes[i]<bytes){
@@ -50,7 +55,10 @@ struct Correlation::Cuda {
               int headings,std::vector<int>& scores){
     static_assert(sizeof(Voxel)==12);
     check("cuCtxSetCurrent",context);
-    reserve(field,0,v.scores.size(),v.scores.data());
+    if(&v!=resident){
+      resident=nullptr;
+      reserve(field,0,v.scores.size(),v.scores.data());
+    }
     reserve(points,1,stations.size()*sizeof(Voxel),stations.data());
     reserve(offsets,2,rays.size()*sizeof(Voxel),rays.data());
     reserve(output,3,scores.size()*sizeof(int));
@@ -73,12 +81,12 @@ struct Correlation::Cuda {
 #else
 struct Correlation::Cuda {};
 #endif
-Correlation::Correlation(bool use_cuda):backend("cpu") {
+Correlation::Correlation(bool use_cuda,[[maybe_unused]] const Volume* fixed):backend("cpu") {
   if(!use_cuda) return;
 #ifdef SENTRY_CUDA
   try {
     cuda=std::make_unique<Cuda>();
-    cuda->initialize();
+    cuda->initialize(fixed);
     backend="cuda";
   } catch(const std::exception& e) {
     reason=e.what(); cuda.reset();
@@ -107,20 +115,71 @@ std::vector<int> Correlation::run(const Volume& v,const std::vector<Voxel>& stat
   }
 #endif
   const int w=v.dims.x(),h=v.dims.y(),d=v.dims.z();
+  // Adjacent search stations share a row and floor height in the coarse
+  // map. Sum these hypotheses together instead of checking y and z at
+  // every cell. Rays outside the map contribute zero, as on the GPU.
+  // Small holes in the stride-two grid are cheaper to scan than to
+  // split. Only scatter scores into the original candidate indices.
+  struct Line {int begin,end,span;};
+  std::vector<Line> lines;
+  int max_span=1;
+  int min_z=stations.front().z,max_z=min_z;
+  for(int i=0;i<count;){
+    const auto p=stations[i];
+    min_z=std::min(min_z,p.z);
+    max_z=std::max(max_z,p.z);
+    int end=i+1;
+    while(end<count){
+      const auto q=stations[end];
+      const int stride=q.x-stations[end-1].x;
+      if(q.y!=p.y || q.z!=p.z || stride<2 || stride>20 || stride%2) break;
+      ++end;
+    }
+    const int span=1+(stations[end-1].x-p.x)/2;
+    lines.push_back({i,end,span});
+    max_span=std::max(max_span,span);
+    i=end;
+  }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(6)
 #endif
   for(int k=0;k<headings;++k){
-    for(int i=0;i<count;++i){
-      const auto p=stations[i];
-      int total=0;
-      for(int j=k*samples;j<(k+1)*samples;++j){
-        const auto r=rays[j];
-        const int x=p.x+r.x,y=p.y+r.y,z=p.z+r.z;
-        if(unsigned(x)<unsigned(w) && unsigned(y)<unsigned(h) && unsigned(z)<unsigned(d))
-          total+=v.scores[x+w*(y+h*z)];
+    // Integer sums are order-independent. Remove only rays that miss
+    // every occupied floor, then restrict each row to its valid y range.
+    std::vector<Voxel> ordered(rays.begin()+k*samples,rays.begin()+(k+1)*samples);
+    std::erase_if(ordered,[&](Voxel r){return r.z+max_z<0 || r.z+min_z>=d;});
+    std::sort(ordered.begin(),ordered.end(),[](Voxel a,Voxel b){
+      return a.y!=b.y?a.y<b.y:a.z!=b.z?a.z<b.z:a.x<b.x;
+    });
+    std::vector<int> row(max_span);
+    int last_y=0;
+    auto begin_ray=ordered.begin(),end_ray=ordered.end();
+    for(const auto& line:lines){
+      const auto p=stations[line.begin];
+      std::fill_n(row.begin(),line.span,0);
+      if(!line.begin || last_y!=p.y){
+        const auto below=[](Voxel a,int y){return a.y<y;};
+        begin_ray=std::lower_bound(ordered.begin(),ordered.end(),-p.y,below);
+        end_ray=std::lower_bound(begin_ray,ordered.end(),h-p.y,below);
+        last_y=p.y;
       }
-      scores[k*count+i]=total;
+      for(auto it=begin_ray;it!=end_ray;++it){
+        const auto r=*it;
+        const int y=p.y+r.y,z=p.z+r.z;
+        if(unsigned(z)>=unsigned(d)) continue;
+        const int x=p.x+r.x;
+        if(x>=w || x+2*(line.span-1)<0) continue;
+        // 0 <= x + 2*u < w, including odd offsets and clipped boundaries.
+        const int first=std::max(0,(1-x)/2);
+        const int last=std::min(line.span,(w+1-x)/2);
+        const auto* values=v.scores.data()+w*(y+h*z);
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+        for(int u=first;u<last;++u) row[u]+=values[x+2*u];
+      }
+      for(int i=line.begin;i<line.end;++i)
+        scores[k*count+i]=row[(stations[i].x-p.x)/2];
     }
   }
   return scores;

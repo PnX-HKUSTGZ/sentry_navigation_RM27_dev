@@ -1,4 +1,5 @@
 #include "sentry/planner.hpp"
+#include "sentry/crossing_queue.hpp"
 #include <opencv2/imgproc.hpp>
 #include <queue>
 
@@ -6,12 +7,29 @@ namespace sentry {
 namespace {
 constexpr float inf=std::numeric_limits<float>::infinity();
 
+// The filtered velocity of a car just pulling out can lag its two most
+// recent centre observations. Use the lower trigger only for a nearby,
+// well tracked closing body with a fresh, consistent displacement.
+bool emerging(const Track& o,const V2& p,double t){
+  if(o.hits<8 || o.surface() || o.unseen || o.parked() || o.radius<.30 ||
+     t<o.stamp || o.v.squaredNorm()<.18*.18) return false;
+  const V2 r=p-o.position(t);
+  // The filtered centre velocity sometimes drops after the first
+  // stride. A separately confirmed motion of the original face has no
+  // centroid steps. Do not interrupt an exit during that short window.
+  if(o.closing_face && o.id==0)
+    return t-o.stamp<=Track::closing_horizon && r.squaredNorm()<1.5*1.5 && r.dot(o.v)>0.;
+  if(t-o.stamp>.18 || o.step_dt<.045 || o.step_dt>.16 || o.last_step.norm()>.16) return false;
+  return r.squaredNorm()<1.45*1.45 && r.dot(o.v)>.13 &&
+         o.last_step.dot(o.v)>.020*o.v.norm();
+}
+
 // A withdrawal can outrun a crossing vehicle for a moment while moving
 // into its path. If its next observation is occluded, stopping there
 // would leave the chassis in the crossing. Preserve the side already
 // occupied and include inward coast during the drive response.
 bool entersLane(const Track& o,const V2& p,const V2& step,const V2& velocity,double t){
-  if(o.hits<3 || o.v.squaredNorm()<.065 || o.surface() || o.unseen ||
+  if(o.hits<3 || (o.v.squaredNorm()<.065 && !emerging(o,p,t)) || o.surface() || o.unseen ||
      t-o.stamp>o.lifetime()) return false;
   const V2 axis=o.v.normalized(),r=p-o.position(t);
   const double along=r.dot(axis);
@@ -145,7 +163,7 @@ Passage passage(const World& world,const PlannerConfig& cfg,int gate,const V2& e
     // need not use a descent limit designed for gravity-driven overspeed.
     // Require a net rise, both wheel paths and a consistent shallow grade.
     const double rise=world.terrain[world.cell(exit)].z-world.terrain[world.cell(entry)].z;
-    bool climb=rise>.10, steep_descent=false;
+    bool climb=rise>.10, steep_descent=false, steep_climb=false;
     bool descending=rise<-.10;
     // A side wall ending does not imply a change of floor. Require all
     // three tracks to be level at the same height before raising the
@@ -153,20 +171,55 @@ Passage passage(const World& world,const PlannerConfig& cfg,int gate,const V2& e
     bool flat=true;
     double floor_high=-std::numeric_limits<double>::infinity(),floor_low=-floor_high;
     double toe=length, runout=0.;
+    std::vector<int> graded;
+    if(cfg.field_grade && rise>.10) graded.resize(steps+1);
+    // A single noisy slope in a surveyed height grid should not
+    // reclassify both ends of an otherwise shallow ramp. Only accept
+    // an isolated, marginal spike supported by the heights over a
+    // wheelbase and by all three longitudinal tracks. A ledge, bank,
+    // steep neighbour or missing sample vetoes this classification.
+    // Keep the raw slope for the axle-impact caps below.
+    auto shallow_patch=[&](int cell,const V2& point){
+      if(!cfg.field_grade || world.mode!="adapted" || world.res>.060 ||
+         world.terrain[cell].slope>.26) return false;
+      int spikes=0;
+      for(double y:{-.215,0.,.215}){
+        const V2 at=point+y*across;
+        double first=0.;
+        const int radius=std::max(2,int(std::round(.20/world.res)));
+        for(int j=-radius;j<=radius;++j){
+          const int k=world.cell(at+j*world.res*dir);
+          if(k<0 || world.terrain[k].blocked) return false;
+          const auto& sample=world.terrain[k];
+          if(!std::isfinite(sample.z+sample.slope) || sample.slope>.26) return false;
+          if(j==-radius) first=sample.z;
+          if(j==0 && std::abs(sample.z-world.terrain[cell].z)>.014) return false;
+          if(sample.slope>.245 && (k!=cell || ++spikes>1)) return false;
+          if(j==radius){
+            const double slope=(sample.z-first)/(2.*radius*world.res);
+            if(slope<.115 || slope>.232) return false;
+          }
+        }
+      }
+      return spikes==1;
+    };
     for(double y:{-.215,0.,.215}){
       double high=-std::numeric_limits<double>::infinity(),low=-high;
       for(int i=0;i<=steps;++i){
         const int j=world.cell(entry+i*link.spacing*dir+y*across);
         if(j<0 || world.terrain[j].blocked || !(world.terrain[j].slope<.032) ||
            !std::isfinite(world.terrain[j].z)) flat=false;
-        if(j<0 || world.terrain[j].blocked || world.terrain[j].slope>.245 ||
+        if(j<0 || world.terrain[j].blocked ||
+           (world.terrain[j].slope>.245 && !shallow_patch(j,entry+i*link.spacing*dir)) ||
            world.terrain[j].z<high-.055) climb=false;
         if(j<0 || world.terrain[j].blocked || world.terrain[j].slope>.245 ||
            world.terrain[j].z>low+.055) descending=false;
         if(j>=0 && world.terrain[j].slope>.075){
+          if(!graded.empty()) ++graded[i];
           toe=std::min(toe,i*link.spacing);
           runout=std::max(runout,i*link.spacing);
           if(rise<-.10 && world.terrain[j].slope>.245) steep_descent=true;
+          if(rise>.10 && world.terrain[j].slope>.245) steep_climb=true;
         }
         if(j>=0){
           high=std::max(high,double(world.terrain[j].z));
@@ -176,7 +229,60 @@ Passage passage(const World& world,const PlannerConfig& cfg,int gate,const V2& e
       floor_high=std::max(floor_high,high);
       floor_low=std::min(floor_low,low);
     }
+    // An isolated sloped cell near the entry may be metres away
+    // from the actual ramp. Fit only a sustained, multi-strip rise.
+    // Use measured cell centres over one wheelbase to avoid turning
+    // the rounded sample separation into an apparent pitch change.
+    if(cfg.field_grade && climb && world.mode=="adapted" && world.res<=.060){
+      int begin=-1,finish=-1;
+      bool several=false;
+      for(int i=0;i<=steps;){
+        if(graded[i]<2){++i;continue;}
+        const int a=i;
+        while(i<=steps && graded[i]>=2) ++i;
+        if((i-a)*link.spacing>.65){
+          if(begin>=0) several=true;
+          begin=a;finish=i-1;
+        }
+      }
+      if(begin>=0 && !several){
+        const V2 centre=entry+(.5*(begin+finish)*link.spacing)*dir;
+        const auto pitch=[&](double offset){
+          double x=0.,z=0.,xx=0.,xz=0.,zz=0.;
+          int n=0,previous=-1;
+          const V2 middle=centre+offset*across;
+          const int count=int(std::ceil(.218/world.res));
+          for(int j=-count;j<=count;++j){
+            const int k=world.cell(middle+(j*world.res)*dir);
+            if(world.excluded(k)) return 0.;
+            if(k==previous) continue;
+            const auto& cell=world.terrain[k];
+            if(!std::isfinite(cell.z+cell.slope) || cell.slope<.095 || cell.slope>.26)
+              return 0.;
+            previous=k;
+            const double dx=(world.center(k)-middle).dot(dir);
+            x+=dx;z+=cell.z;xx+=dx*dx;xz+=dx*cell.z;zz+=cell.z*cell.z;
+            ++n;
+          }
+          if(n<6 || xx-x*x/n<.06) return 0.;
+          const double m=(xz-x*z/n)/(xx-x*x/n);
+          if(zz-z*z/n-m*(xz-x*z/n)>n*.008*.008) return 0.;
+          return m/std::hypot(1.,m);
+        };
+        const double a=pitch(-.215),b=pitch(0.),c=pitch(.215);
+        const double lo=std::min({a,b,c}),hi=std::max({a,b,c});
+        if(lo>.13 && hi<.232 && hi-lo<.045) link.climb_sine=(a+b+c)/3.;
+      }
+    }
     flat=flat && floor_high-floor_low<.016;
+    // A patch of sloping ground on one tyre track can precede the actual
+    // ramp by metres. Retain the cap there, and reapply it whenever two
+    // tracks enter a sustained slope together after level travel.
+    std::vector<double> breaks;
+    for(int i=1;i+1<int(graded.size());++i)
+      if(graded[i-1]<2 && graded[i]>=2 && graded[i+1]>=2 &&
+         i*link.spacing>toe+world.res)
+        breaks.push_back(i*link.spacing);
     // Raise only the interior cruise ceiling. Keep the service positions,
     // entry and exit shoulders and both braking passes. A nominal drawing
     // width alone is insufficient; require a measured pair of jambs.
@@ -184,6 +290,16 @@ Passage passage(const World& world,const PlannerConfig& cfg,int gate,const V2& e
         g.width>=.73 && g.clearance>=kFolded+.009 &&
         g.face_spacing>=.77 && g.face_spacing<=.90 &&
         g.extent(-1.)>1.15 && g.extent(1.)>1.15;
+    const bool long_descent=descending && runout-toe>.80 && length-runout>1.23;
+    if(cfg.field_grade && long_descent && !steep_descent && world.mode=="adapted")
+      link.level_runout=length-runout-std::max(.33,.218+world.res+.04);
+    // At the leading tyre impact, excessive speed can briefly unload
+    // the roll lock. Keep enough drive to get the second axle over the
+    // lip but avoid a second impulse at full climbing speed.
+    const auto toe_speed=[&](double ahead){
+      if(cfg.field_grade) return ahead>=.055?.61:.76;
+      return ahead>=.055?.71:.84;
+    };
     for(int i=0;i<=steps;++i){
       const V2 p=exit-i*link.spacing*dir;
       const double s=g.along(p);
@@ -195,20 +311,46 @@ Passage passage(const World& world,const PlannerConfig& cfg,int gate,const V2& e
       // until the rear wheels have also cleared the break in grade.
       const double onset=toe-(length-i*link.spacing);
       if(climb && onset>=-.30 && onset<=.32+lead)
-        link.limits[i]=std::min(link.limits[i],onset>=.055?.71:.84);
+        link.limits[i]=std::min(link.limits[i],toe_speed(onset));
+      // On a steep ascent the trailing tyres can hit the toe at different
+      // times. Cover both axles and one map cell, including the approach
+      // braking distance. Reserve the drive delay over the time to move
+      // one axle offset, not a single steering update. A lower sustained
+      // command can strand the rear axle at the lip during a correction.
+      if(steep_climb && cfg.drive_delay>0. && onset>=-.32-world.res && onset<=.32+lead){
+        constexpr double axle=.218;
+        const double approach=axle/(axle/.84+cfg.drive_delay);
+        link.limits[i]=std::min(link.limits[i],approach);
+      }
+      for(double start:breaks){
+        const double ahead=start-(length-i*link.spacing);
+        if(ahead<-.32-world.res || ahead>.32+lead) continue;
+        if(climb) link.limits[i]=std::min(link.limits[i],toe_speed(ahead));
+        if(steep_climb)
+          link.limits[i]=std::min(link.limits[i],.218/(.218/.84+cfg.drive_delay));
+      }
       // After the leading axle lands the trailing axle still has to cross
       // the break in grade. This excites the folded hinge even on a flat
       // centre cell. Account for the velocity servo's lag on the descent
       // and for rear-wheel recontact at the crest of a steep climb.
       const double to_level=runout-(length-i*link.spacing);
+      // Keep both axles inside the slower interval, even if the last
+      // graded cell is one grid step late or the drive is still executing
+      // a previous command. Never raise a pre-existing limit. A flat
+      // shoulder, a climb or the reverse direction has its own profile.
+      if(cfg.landing_limit>0. && steep_descent && runout>toe){
+        constexpr double axle=.218;
+        const double edge=axle+world.res+.045;
+        if(to_level>=-edge && to_level<=edge+lead+cfg.drive_delay*cfg.gate_speed)
+          link.limits[i]=std::min(link.limits[i],cfg.landing_limit);
+      }
       // At the top of a long, shallow descent the axles unload rather
       // than striking the floor. Keep momentum there only if both wheel
       // paths descend monotonically and there is a full run-out. The
       // backwards braking pass must still reach the lower impact limit
       // before the leading axle lands.
-      const bool upper_descent=descending && runout-toe>.80 && length-runout>1.23 &&
-          to_level>.32+lead && toe>.70;
-      constexpr double upper_limit=1.22;
+      const bool upper_descent=long_descent && to_level>.32+lead && toe>.70;
+      const double upper_limit=cfg.field_grade?1.04:1.22;
       if(runout>toe && to_level>=-.33){
         // At a steep toe the leading tyres reach the lower floor while
         // the centre is still on the slope. Slow before that first impact
@@ -225,10 +367,16 @@ Passage passage(const World& world,const PlannerConfig& cfg,int gate,const V2& e
           // Keep a long shallow descent at the landing speed until the
           // trailing axle clears the last graded cell. Recovering at
           // 26 cm can unload a tyre just as the opposite one lands.
-          const bool long_descent=descending && runout-toe>.80 && length-runout>1.23;
-          const double rear=steep_descent?.60:long_descent?.47:.55;
+          // In the field replay a delayed velocity command can carry a
+          // shallow descent into rear tyre contact at ~0.50 m/s. Leave
+          // margin for roll rate at the folded head's mechanical stop.
+          const double rear=steep_descent?.60:long_descent?(cfg.field_grade?.405:.47):.55;
           const bool stopping=steep_descent && length-runout<.50 && i*link.spacing<.18;
-          const double cap=stopping?.36:to_level>.06?.70:to_level<-.26 && !long_descent?.68:rear;
+          // Stage the deceleration ahead of the first contact. On a
+          // shallow landing braking across the lip can otherwise twist
+          // the chassis faster than the folded head can correct it.
+          const double front=cfg.field_grade && long_descent?.55:.70;
+          const double cap=stopping?.36:to_level>.06?front:to_level<-.26 && !long_descent?.68:rear;
           link.limits[i]=std::min(link.limits[i],cap);
         }
         if(rise>.10 && !climb && to_level<=.02+lead)
@@ -287,30 +435,37 @@ Passage passage(const World& world,const PlannerConfig& cfg,int gate,const V2& e
 }
 }
 
-bool Track::crossesStop(const V2& from,const V2& velocity,const V2& command,double t) const {
+bool Track::crossesStop(const V2& from,const V2& velocity,const V2& command,double t,double delay) const {
   // The initial rollout can be clear even if a crossing vehicle
   // arrives at the stopping point just after braking. Predict closest
   // approach during the remaining trustworthy part of this track.
   const double age=t-stamp;
-  if(hits<3 || age<0. || age>.67 || surface() || unseen || v.squaredNorm()<.065)
+  if(hits<3 || age<0. || age>.67 || surface() || unseen)
     return false;
   // Integral of the velocity response over a 240 ms command followed
   // by zero. Include current momentum even if the command turns around.
-  const V2 brake=from+(10.2/80.)*velocity;
-  const V2 stop=brake+.24*command;
-  const double horizon=std::clamp((stop-position(t)).dot(v)/v.squaredNorm(),
-                                  .60,std::min(1.20,1.45-age));
-  const V2 car=position(t+horizon);
-  const double gap=(stop-car).norm();
-  // A broad face that has just started moving can still rotate or
-  // expose a different edge. Allow for lateral prediction error over
-  // the remaining blind interval and leave space to resume scanning.
-  const bool incoming=hits>=5 && radius>=.30 && (from-p).dot(v)>0.;
-  const double uncertainty=incoming?std::min(.115,.13*(age+horizon)):0.;
-  // Do not reject a withdrawal that increases separation over immediate
-  // braking. The detailed response check still guards the first 600 ms.
-  return gap<radius+kRadius+.055+uncertainty && gap+.003<(from-car).norm() &&
-         gap+.003<(brake-car).norm();
+  auto conflict=[&](const V2& movement,double lead){
+    const V2 brake=from+(10.2/80.+lead)*velocity;
+    const V2 stop=brake+.24*command;
+    const double horizon=std::clamp((stop-p-age*movement).dot(movement)/movement.squaredNorm(),
+                                    .60,std::min(1.20,1.45-age));
+    const V2 car=p+(age+horizon)*movement;
+    const double gap=(stop-car).norm();
+    // A broad face that has just started moving can still rotate or
+    // expose a different edge. Leave enough room to resume scanning.
+    const bool incoming=hits>=5 && radius>=.30 && (from-p).dot(movement)>0.;
+    const double uncertainty=incoming?std::min(.115,.13*(age+horizon)):0.;
+    // Do not reject a withdrawal that increases separation over immediate
+    // braking. The detailed response check still guards the first 600 ms.
+    return gap<radius+kRadius+.055+uncertainty && gap+.003<(from-car).norm() &&
+           gap+.003<(brake-car).norm();
+  };
+  const auto unsafe=[&](const V2& candidate){
+    return conflict(candidate,0.) || (delay>0. && conflict(candidate,std::min(.1,delay)));
+  };
+  if(v.squaredNorm()>=.065 && unsafe(v)) return true;
+  return age<.19 && hits>=5 && radius>=.30 && brake_hint.squaredNorm()>.065 &&
+         (from-p).dot(brake_hint)>.06 && unsafe(brake_hint);
 }
 
 double Passage::speed(double remaining) const{
@@ -333,6 +488,26 @@ double Passage::command(double remaining,double measured,bool feedback) const {
     cap-=std::min(.42*limit,1.55*excess);
   }
   return std::clamp(5.8*remaining-.48*measured,-.23,cap);
+}
+
+// After braking against gravity the drive can retain a reverse load.
+// Approach the rising profile one actuator response ahead. Use the
+// measured speed to bound travel, never anticipate through a falling
+// limit, and leave exit braking and overspeed feedback in charge.
+double Passage::recover(double remaining,double measured,double requested,double delay) const {
+  if(!(remaining>.62 && remaining<=level_runout && measured>.22 &&
+       delay>=0. && delay<=.020 && spacing>0.)) return requested;
+  const double here=speed(remaining);
+  if(requested<here || measured>here-.025) return requested;
+  const double response=.105+delay;
+  const double distance=response*(measured+1.1*response);
+  double cap=here;
+  for(double step=spacing;step<distance+spacing;step+=spacing){
+    const double next=speed(remaining-std::min(distance,step));
+    if(next<cap) return requested;
+    cap=next;
+  }
+  return std::max(requested,std::min({cap,here+.23,measured+.34}));
 }
 
 Planner::Planner(const World& world,PlannerConfig cfg) : world_(world),cfg_(cfg) {
@@ -528,10 +703,21 @@ void Planner::refresh() {
       // Price the same grade field along its axis, once per direction.
       if(cfg_.prefer_level && !cfg_.shortest){
         const int steps=std::max(1,int(std::ceil((link.exit-link.entry).norm()/(.5*w.res))));
+        const V2 wheel=.215*normal(link.dir());
         double exposure_cost=0.;
         for(int k=0;k<steps;++k){
-          const int sample=w.cell(link.entry+((k+.5)/steps)*(link.exit-link.entry));
-          if(sample>=0) exposure_cost+=grade_[sample];
+          const V2 at=link.entry+((k+.5)/steps)*(link.exit-link.entry);
+          const int sample=w.cell(at),left=w.cell(at+wheel),right=w.cell(at-wheel);
+          if(sample<0) continue;
+          exposure_cost+=grade_[sample];
+          if(left<0 || right<0) continue;
+          // The same height change on a short, steep ramp needs more
+          // alignment and hinge reserve. Use the median over the two tyre
+          // paths and centre. A single erroneous patch cannot price out
+          // an otherwise level route. This only affects route selection.
+          const double a=w.terrain[left].slope,b=w.terrain[sample].slope,c=w.terrain[right].slope;
+          const double grade=std::clamp(b,std::min(a,c),std::max(a,c));
+          exposure_cost+=.85*std::clamp((grade-.230)/.040,0.,1.);
         }
         link.grade_cost=exposure_cost*(link.exit-link.entry).norm()/steps;
       }
@@ -607,7 +793,8 @@ void Planner::cacheWalks(){
   }
 }
 
-void Planner::obstacles(const V2& from,const V2& goal,const std::vector<Track>& tracks,double t) {
+void Planner::obstacles(const V2& from,const V2& goal,const std::vector<Track>& tracks,double t,
+                        std::optional<V2> mission) {
   if(!dynamic_cost_ && tracks.empty()) return;
   dynamic_cost_=!tracks.empty();
   std::fill(extra_.begin(),extra_.end(),0.f);
@@ -649,10 +836,35 @@ void Planner::obstacles(const V2& from,const V2& goal,const std::vector<Track>& 
     const bool head_on=approaching && !o.surface() && !o.unseen && o.hits>=5 &&
         speed>=.27 && along>.50 && along<std::min(3.05,1.40+3.7*speed) &&
         std::abs(to_start.dot(normal(axis)))<width-.15 &&
-        (goal-from).dot(axis)<-.78*(goal-from).norm();
+        ((goal-from).dot(axis)<-.78*(goal-from).norm() ||
+         (mission && (*mission-from).dot(axis)<-.78*(*mission-from).norm()));
     const V2 end=p+(head_on?std::max(along,segment.norm())*axis:segment);
-    const V2 first=(p.cwiseMin(end)-w.origin-V2::Constant(guard+.45))/w.res;
-    const V2 last=(p.cwiseMax(end)-w.origin+V2::Constant(guard+.45))/w.res;
+    // Give a stopped vehicle room to reverse along its most recent
+    // direction. Include this patch in the search as well as braking;
+    // otherwise the shortest route leads straight back into the lane
+    // that we have just cleared. If already beside the patch leave room
+    // to withdraw, without ever reducing the ordinary obstacle envelope.
+    const V2 back=cfg_.field_grade?o.returnSweep(t):V2::Zero();
+    const bool returning=back.squaredNorm()>.015*.015;
+    const double inv=1./std::max(1.e-10,back.squaredNorm());
+    const auto back_gap=[&](const V2& q){
+      const V2 d=q-o.p;
+      return (d-std::clamp(d.dot(back)*inv,0.,1.)*back).norm();
+    };
+    const double reserve=returning?std::min(kRadius+o.radius+.15,back_gap(from)-.080):0.;
+    // A static cost grid used to hold even the last waypoint until
+    // the reversal lease expired. Once we actually see a stopped car,
+    // apply its extra reservation to every cell reachable during that
+    // lease. Keep both the ordinary body and its 70 mm allowance over
+    // the entire map. The live braking veto still checks the full sweep.
+    const double until=o.moving_stamp+Track::return_time-t;
+    const double reach=returning && o.observedStop(t) && (goal-o.p).norm()<1.60?
+        std::max(4.,1.3*cfg_.speed)*std::max(0.,until)+.16+1.42*w.res:
+        std::numeric_limits<double>::infinity();
+    const V2 tail=returning?V2(o.p+back):p;
+    const double border=std::max(guard,reserve)+.45;
+    const V2 first=(p.cwiseMin(end).cwiseMin(tail)-w.origin-V2::Constant(border))/w.res;
+    const V2 last=(p.cwiseMax(end).cwiseMax(tail)-w.origin+V2::Constant(border))/w.res;
     const double inverse=1./std::max(1.e-10,segment.squaredNorm());
     const int xmax=std::min(w.w-1,int(last.x())),ymax=std::min(w.h-1,int(last.y()));
     for(int y=std::max(0,int(first.y()));y<=ymax;++y) for(int x=std::max(0,int(first.x()));x<=xmax;++x){
@@ -668,6 +880,8 @@ void Planner::obstacles(const V2& from,const V2& goal,const std::vector<Track>& 
       double margin=parked?o.separation(w.center(j),t)-(guard-o.radius):
                                   (delta-u*segment).norm()-guard;
       if(face) margin=std::max(margin,o.faceSeparation(w.center(j))-kRadius-.080);
+      if(returning && (w.center(j)-from).squaredNorm()<=reach*reach)
+        margin=std::min(margin,back_gap(w.center(j))-reserve);
       if(margin<0) extra_[j]=-1;
       else if(margin<.45) extra_[j]=std::max(extra_[j],float((.45-margin)*2.5/(1.+u*horizon)));
     }
@@ -794,6 +1008,19 @@ bool Planner::laneCapture(const V2& from,const V2& to,double error,double rate) 
   // piecewise support envelope stays below .36 over that interval.
   if(std::abs(error)+.14*std::abs(rate)>.29) return false;
   return std::isfinite(lineCost(from,to,Footprint{.370,1.}));
+}
+
+bool Planner::liftChord(const V2& from,const V2& to,double yaw,double rate,const V2& velocity) const {
+  if(!from.allFinite() || !to.allFinite() || !velocity.allFinite() ||
+     !std::isfinite(yaw+rate) || (from-to).norm()>.11 || velocity.norm()>.14 ||
+     std::abs(rate)>.055) return false;
+  // The drive may coast perpendicular to the recovery chord. Enclose
+  // that displacement, the current yaw rate and one more control tick.
+  auto body=atHeading(yaw);
+  const double pad=.005+.17*velocity.norm()+kRadius*(.012+.17*std::abs(rate));
+  body.extent+=pad;
+  body.sum+=std::sqrt(2.)*pad;
+  return std::isfinite(lineCost(from,to,body));
 }
 
 bool Planner::brakeClear(const V2& p,const V2& drift,double yaw,double error,double rate,
@@ -956,6 +1183,19 @@ std::optional<V2> Planner::terminal(const V2& request,double heading) const {
       if(interior_ok){best=shift;selected=point;}
     }
   }
+  // A cell-centre clearance of 35 cm can leave under a millimetre at
+  // the projected continuous pose. Reserve some of the remaining goal
+  // tolerance for coast and scan jitter so the next leg can depart.
+  // Stay in the same free cell and check the entire extra displacement.
+  if(selected && best>1.e-6 && best<.0239){
+    const int cell=w.cell(*selected);
+    const Footprint padded{extent+.006,body.sum+std::sqrt(2.)*.006};
+    if(w.terrain[cell].slope<.045 && !fits(*selected,padded)){
+      const V2 inside=*selected+std::min(.008,.0239-best)*(*selected-request)/best;
+      if(w.cell(inside)==cell && fits(inside,padded) && chordClear(cell,*selected,inside,body))
+        return inside;
+    }
+  }
   return selected;
 }
 
@@ -975,6 +1215,20 @@ bool Planner::tightPivot(const V2& p,double pad) const {
 
 std::optional<V2> Planner::exitPivot(const V2& p,const V2& nominal,const V2& lateral,
                                      double heading,double actual) const {
+  // While still folded on a short level landing, protect against
+  // centimetric drift during the lift. This branch only considers a
+  // nominal pivot that already fits and never replaces it with a less
+  // robust one. A missing shoulder leaves the old stop unchanged.
+  if(cfg_.field_grade && pivotClear(nominal)){
+    for(int i=0;i<=20;++i) for(double sign:{-1.,1.}){
+      const V2 q=nominal+sign*(i*.0025)*lateral;
+      if(std::abs((q-p).dot(lateral))>.055 || !tightPivot(q,.032) ||
+         world_.clear(q)<=kRadius+.035 || !fixedHeading(p,q,actual) ||
+         !fixedHeading(p,q,heading)) continue;
+      return q;
+    }
+    return {};
+  }
   // A few millimetres of coast or registration drift during the lift
   // can put a marginal pivot back against the rail. Prefer 10 mm of
   // additional room when available on the same shoulder. Retain the
@@ -1039,7 +1293,8 @@ V2 Planner::yieldVelocity(const V2& from,const V2& previous,
   const Track* threat=nullptr;
   double earliest=2.25;
   for(const auto& o:tracks){
-    if(o.surface() || o.hits<3 || t-o.stamp>.67 || o.v.squaredNorm()<.065) continue;
+    if(o.surface() || o.hits<3 || t-o.stamp>.67 ||
+       (o.v.squaredNorm()<.065 && !emerging(o,from,t))) continue;
     const V2 r=from-o.position(t);
     const double radius=kRadius+o.radius+.13;
     const double dot=r.dot(o.v);
@@ -1049,7 +1304,11 @@ V2 Planner::yieldVelocity(const V2& from,const V2& previous,
     if(contact<earliest){threat=&o;earliest=contact;}
   }
   if(!threat || !standable(from) || !spinClear(from)) return V2::Zero();
-  const double speed=std::min({cfg_.speed,1.12,.42+threat->v.norm()});
+  // Below a scan plus a braking interval, a newly emerging track's
+  // filtered speed can substantially understate closing speed. Evaluate
+  // a faster exit inside the same speed, visibility and braking limits.
+  const double urgency=std::clamp((.40-earliest)/.40,0.,1.);
+  const double speed=std::min({cfg_.speed,1.12,.42+threat->v.norm()+.30*urgency});
   const V2 away=from-threat->position(t);
   const V2 axis=threat->v.normalized();
   V2 choice=V2::Zero();
@@ -1091,7 +1350,8 @@ V2 Planner::yieldVelocity(const V2& from,const V2& previous,
   return choice;
 }
 
-V2 Planner::escape(const V2& from,const V2& goal,const std::vector<Track>& tracks,double t) const {
+V2 Planner::escape(const V2& from,const V2& goal,const std::vector<Track>& tracks,double t,
+                   const std::function<bool(const V2&)>& allowed) const {
   // A predicted obstacle can cover the start after braking. Do not carve a
   // hole in the cost map. Permit only a short withdrawal that gains clearance
   // from every overlapping obstacle, including its predicted displacement.
@@ -1120,7 +1380,7 @@ V2 Planner::escape(const V2& from,const V2& goal,const std::vector<Track>& track
       if(unsafe) break;
       if(!escaped || !open(world_.cell(p))) continue;
       const double cost=d+.48*(goal-p).norm()-.12*std::min(1.,world_.clear(p));
-      if(cost<best){best=cost;choice=.42*u;}
+      if(cost<best && (!allowed || allowed(.42*u))){best=cost;choice=.42*u;}
       break;
     }
   }
@@ -1139,7 +1399,8 @@ std::optional<std::vector<V2>> Planner::levelLane(const V2& a,const V2& b,
     const V2 u=(incoming?-1.:1.)*edge.dir(),side=.046*normal(u);
     // An incoming diagonal can merge on the open floor with two
     // shallow bends. Do not widen the allowed turn at either vertex.
-    const double approach=incoming?.91:.964;
+    const bool departure=cfg_.field_grade && !incoming;
+    const double approach=incoming?.91:departure?.84:.964;
     if(u.cwiseAbs().minCoeff()>1.e-6 || (b-a).dot(u)<approach*(b-a).norm()) continue;
     const double z=w.terrain[w.cell(a)].z;
     const auto level=[&](int i){
@@ -1197,6 +1458,33 @@ std::optional<std::vector<V2>> Planner::levelLane(const V2& a,const V2& b,
         if(j==0) return std::vector<V2>{a,q,b};
         return std::vector<V2>{a,q,next,b};
       }
+      // An oblique destination beyond a narrow exit needs a straight
+      // capture first. Start a tangent arc only on the wider landing.
+      // Retain every tyre/side check along the strip and check the full
+      // swept disk and map cost of every chord, including the last one.
+      if(!departure || w.clear(q+.50*u+std::copysign(.11,merge)*side_dir)<.49) continue;
+      constexpr double reach=1.02,cap=2.58;
+      const V2 corner=q+reach*u;
+      if((b-corner).norm()<reach+1.30) continue;
+      const V2 after=(b-corner).normalized();
+      const double turn=(after-u).norm();
+      if(turn<.14 || turn>1. || cap*cap*turn>4.8*2.*reach*(1.-.25*turn*turn)) continue;
+      std::vector<V2> curve{a,q};
+      double value=lane;
+      constexpr int steps=24;
+      for(int j=1;j<=steps;++j){
+        const double f=double(j)/steps;
+        const V2 z=corner+reach*(f*f*after-(1.-f)*(1.-f)*u);
+        if(!same_floor(z) || ((z-q).norm()>=.80 && w.clear(z)<.49)) break;
+        value+=lineCost(curve.back(),z,turning);
+        if(!std::isfinite(value)) break;
+        curve.push_back(z);
+      }
+      if(curve.size()!=steps+2) continue;
+      value+=lineCost(curve.back(),b,turning);
+      if(!std::isfinite(value) || value>cost*1.08+.005) continue;
+      curve.push_back(b);
+      return curve;
     }
   }
   return {};
@@ -1472,11 +1760,91 @@ std::optional<V2> Planner::yieldPoint(const std::vector<Waypoint>& path,
   return target;
 }
 
+// Ignore a distant queue only while choosing a candidate destination.
+// Rebuild the full moving reservation before routing to it. An occupied
+// final metre can change every scan; only the next safe leg is executed.
+Plan Planner::busyApproach(const V2& p,const V2& goal,const std::vector<Track>& tracks,
+                           double t,int avoid,double yaw,double target_yaw,double elapsed){
+  const int start=world_.cell(p),finish=world_.cell(goal);
+  if(!cfg_.field_grade || world_.mode!="adapted" || (p-goal).norm()<1.52 ||
+     !standable(start) || !standable(finish) || world_.terrain[finish].slope>.05 ||
+     std::none_of(tracks.begin(),tracks.end(),[&](const Track& o){
+       return o.id>0 && o.hits>=3 && t>=o.stamp && t-o.stamp<=o.lifetime() &&
+              (goal-o.position(t)).norm()<o.radius+1.25;
+     })) return {};
+  const auto desired=plan(p,goal,{},t,avoid,yaw,target_yaw,elapsed);
+  obstacles(p,goal,tracks,t);
+  if(!desired.valid() || desired.departure || desired.approach || !open(start)) return {};
+  if(desired.crossing){
+    // The exit pad is the first mandatory stop. All of the approach,
+    // the portal itself and the far pad must pass the normal search
+    // with live reservations. Replan from the measured exit pose.
+    const auto& link=*desired.crossing;
+    const int exit=world_.cell(link.exit);
+    if(link.upright() || !open(exit) || extra_[exit]>0. ||
+       region_[exit]!=region_[finish] || (link.exit-goal).norm()<1.80) return {};
+    obstacles(p,link.exit,tracks,t,goal);
+    auto leg=search(p,link.exit,tracks,t,avoid,yaw,link.heading(),elapsed);
+    if(!leg.valid() || leg.approach || leg.departure || !leg.crossing ||
+       (leg.crossing->entry-link.entry).norm()>.05) return {};
+    leg.estimate=std::max(desired.estimate,leg.estimate+(link.exit-goal).norm()/cfg_.speed);
+    return leg;
+  }
+  if(open(finish) || region_[start]!=region_[finish]) return {};
+  // On this floor prefer a short final approach around a reserved car.
+  // A temporary waiting point can never complete the requested action.
+  const V2 toward=(p-goal).normalized();
+  V2 stop=goal;
+  double best=inf;
+  for(double radius:{.65,.90,1.15,1.35,1.65,1.95,2.25}){
+    if(radius>(p-goal).norm()-.65) break;
+    for(int k=-15;k<=15;++k){
+      const V2 q=goal+radius*(std::cos(.20*k)*toward+std::sin(.20*k)*normal(toward));
+      const int j=world_.cell(q);
+      if(!open(j) || region_[j]!=region_[finish] || world_.terrain[j].slope>.04 ||
+         std::abs(world_.terrain[j].z-world_.terrain[finish].z)>.045 ||
+         world_.clearance[j]<kRadius+.11 || extra_[j]>.15 || !pivotClear(q)) continue;
+      const double cost=(p-q).norm()+2.35*radius+extra_[j]+.035*std::abs(k);
+      if(cost<best){best=cost;stop=q;}
+    }
+  }
+  if(!std::isfinite(best)) return {};
+  obstacles(p,stop,tracks,t,goal);
+  auto route=search(p,stop,tracks,t,avoid,yaw,target_yaw,elapsed);
+  if(!route.valid() || route.departure || route.approach || route.crossing) return {};
+  route.yielding=true;
+  route.lane.reset();
+  return route;
+}
+
+Plan Planner::crossingStep(const V2& p,const V2& end,const V2& goal,
+                           const std::vector<Track>& tracks,double t){
+  // This manoeuvre is defined by a single measured, level chord.
+  // A lower-cost bend around the vehicle can change which side of the
+  // lane the stop is on. Recompute all hard reservations and the speed
+  // profile for that exact chord, including any imminent right of way.
+  if(!cfg_.field_grade || !CrossingQueue::conflict(tracks,p,end,t) ||
+     !p.allFinite() || !end.allFinite() ||
+     !goal.allFinite() || !std::isfinite(t) || (end-p).norm()>3.10) return {};
+  obstacles(p,end,tracks,t,goal);
+  if(!spinSegment(p,end)) return {};
+  Plan leg;
+  leg.points=smooth({p,end});
+  if(!leg.valid() || yieldPoint(leg.points,tracks,t)) return {};
+  leg.yielding=true;
+  return leg;
+}
+
 Plan Planner::plan(const V2& start_pose,const V2& destination,const std::vector<Track>& tracks,double t,
                    int avoid_gate,double start_yaw,double goal_yaw,double elapsed_s) {
+  obstacles(start_pose,destination,tracks,t);
+  return search(start_pose,destination,tracks,t,avoid_gate,start_yaw,goal_yaw,elapsed_s);
+}
+
+Plan Planner::search(const V2& start_pose,const V2& destination,const std::vector<Track>& tracks,double t,
+                     int avoid_gate,double start_yaw,double goal_yaw,double elapsed_s) {
   Plan result;
   const auto& w=world_;
-  obstacles(start_pose,destination,tracks,t);
   if(needsDock(start_pose,start_yaw)){
     result.departure=dockPivot(start_pose,start_yaw);
     if(!result.departure){result.error="NO_DEPARTURE";return result;}
@@ -1491,7 +1859,14 @@ Plan Planner::plan(const V2& start_pose,const V2& destination,const std::vector<
   if(start<0 || goal<0) {result.error=start<0?"START_OCCUPIED":"GOAL_OCCUPIED";return result;}
   const Bounds lower(w,cfg_,links_,region_,regions_,entrances_,goal,avoid_gate,rank_,walks_);
   const double bound=lower.estimate(start);
-  if(!std::isfinite(bound)){result.error="NO_CONNECTION";return result;}
+  if(!std::isfinite(bound)){
+    result.error="NO_CONNECTION";
+    result.disconnected=cfg_.field_grade && w.mode=="adapted" && avoid_gate<0 &&
+        tracks.empty() && !result.departure && !result.approach &&
+        start==w.cell(start_pose) && goal==w.cell(destination) &&
+        region_[start]>0 && region_[goal]>0 && region_[start]!=region_[goal];
+    return result;
+  }
   // Keep the local preference for a flat passage after a replan. Spend
   // additional time avoiding a down/up pair only on a short trip. A
   // second crossing must not start a fresh detour allowance. The cached

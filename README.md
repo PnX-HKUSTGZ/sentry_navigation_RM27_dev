@@ -4,6 +4,10 @@ PnX 哨兵导航 RM27 赛季开发仓（ROS 2 Jazzy / Livox MID360 / Gazebo Harm
 
 本仓库沿用 [RM27 旧导航工程](https://github.com/PnX-HKUSTGZ/sentry_navgation_RM27) 的仿真场地、机器人模型和传感器接口。定位、感知、规划与控制由 [sentry_navigation](src/sentry_navigation) 实现，通过 `/navigate_to_pose` 接收目标点。当前支持 RMUC 2027 仿真，实车接口尚未接入。
 
+**当前版本 · V214**　[版本与实测结果](docs/RMUC2027-V214.md) · [复现六洞测试](docs/RMUC2027-V214.md#reproduce) · [传感器拟真](docs/field-trace.md) · [快速开始](#start)
+
+V214 增加逐点去畸变、路口让行与退让、贴边停车检查。主车加五辆旁车的固定三场均通过完整验收，共完成 39 个目标、24 次过洞。换种子复测有两场跑完全程，三场均未通过完整验收。详见[失败记录与过洞余量](docs/RMUC2027-V214.md#results)。
+
 <a id="demos"></a>
 
 ### 演示视频
@@ -13,13 +17,13 @@ PnX 哨兵导航 RM27 赛季开发仓（ROS 2 Jazzy / Livox MID360 / Gazebo Harm
 | [![播放单车五圈演示](docs/demo/RMUC2027-5-laps-5x.jpg)](https://github.com/PnX-HKUSTGZ/sentry_navigation_RM27_dev/raw/refs/heads/main/docs/demo/RMUC2027-5-laps-5x.mp4) | [![播放五车三圈演示](docs/demo/RMUC2027-fleet-3-laps-5x.jpg)](https://github.com/PnX-HKUSTGZ/sentry_navigation_RM27_dev/raw/refs/heads/main/docs/demo/RMUC2027-fleet-3-laps-5x.mp4) |
 | [▶ RMUC2027-5-laps-5x](docs/demo/RMUC2027-5-laps-5x.mp4) · 01:56 | [▶ RMUC2027-fleet-3-laps-5x](docs/demo/RMUC2027-fleet-3-laps-5x.mp4) · 04:44 |
 
-点击封面可打开或下载 MP4。左侧为 Gazebo，右侧为 RViz，两段视频均按录屏时间加速 5 倍。
+点击封面可打开或下载 MP4。左侧为 Gazebo，右侧为 RViz，两段视频均按录屏时间加速 5 倍。视频沿用早期演示，多车视频包含主车和四台巡航车。V214 的六车评估单独记录。
 
 ### 系统说明
 
 - **坐标变换与定位**
 
-    导航节点发布 `map → odom → base_footprint`。目标点使用 `map` 坐标系，`/cmd_vel` 使用底盘坐标系。启动时允许底盘原地自转完成全局定位，行驶中通过激光雷达、IMU 和机构反馈更新位姿。仿真真值仅供独立评分。
+    导航节点发布 `map → odom → base_footprint`。目标点使用 `map` 坐标系，`/cmd_vel` 使用底盘坐标系。启动时底盘保持静止，利用己方半场先验、点云和重力方向搜索初始位姿。开阔区域允许底盘自转，行驶中通过激光雷达、IMU 和机构反馈更新位姿。仿真真值仅供独立评分。
 
 - **路径规划与控制**
 
@@ -40,6 +44,7 @@ PnX 哨兵导航 RM27 赛季开发仓（ROS 2 Jazzy / Livox MID360 / Gazebo Harm
     ├── config/                     # 导航参数和 RViz 配置
     ├── docs/                       # 环境、使用说明和演示视频
     ├── evaluation/navigation/      # 建图评测、环线、多车和录屏
+    ├── evaluation/transfer/        # 拟真输入摘要、V214 结果和净空分析
     ├── launch/                     # Gazebo 启动文件
     ├── maps/                       # RMUC 2027 示例训练地图
     ├── simulation/                 # 仿真版本、构建和接口检查
@@ -62,7 +67,7 @@ PnX 哨兵导航 RM27 赛季开发仓（ROS 2 Jazzy / Livox MID360 / Gazebo Harm
 - Gazebo Harmonic
 - RViz 2，图形仿真使用桌面环境或 WSLg
 
-首次使用请按[环境配置](docs/setup.md)安装依赖，并核对 [runtime.lock](simulation/runtime.lock) 中的版本。主车导航使用 CPU，无需安装 CUDA。
+首次使用请按[环境配置](docs/setup.md)安装依赖，并核对 [runtime.lock](simulation/runtime.lock) 中的版本。常规演示的主车导航使用 CPU。复现 V214 批量评估时用 CUDA 加速全局定位搜索，详见[环境说明](docs/setup.md)。
 
 ### 2.2 Build From Source
 
@@ -134,6 +139,18 @@ TRAIN=.work/runs/训练批次目录/01
 ```
 
 录屏保存在 `.work/recordings/`，默认输出原速分段。去掉 `--record` 可只显示窗口，换成 `--headless` 可无界面运行。详见[环线与录屏](docs/continuous.md)。
+
+#### 2.3.4 V214 动态避障评估
+
+已有示例训练地图时，可用下方命令跑一场无界面测试。每段限时 25 秒。结果目录中的 `report/review.html` 可离线查看每段轨迹与评分。
+
+```bash
+./tools/nav batch -j 1 --review --wait-mode steady -- six_gate --map updated \
+  --sensor-profile driver --real-trace normal --sensor-seed 341 \
+  --drive-delay-ms 16 --drive-estimate-ms 15 --actor field_traffic
+```
+
+`updated` 随本地建图结果变化。[原批次复现说明](docs/RMUC2027-V214.md#reproduce)提供固定训练地图和六组命令参数。
 
 ### 2.4 Launch Arguments
 

@@ -69,8 +69,7 @@ struct Minimum{
     std::cout.write(reinterpret_cast<const char*>(data),sizeof(data));
   }
 };
-int score(){
-  if(read<uint32_t>()!=0x52323743u) throw std::runtime_error("invalid header");
+template<bool roof_only> int score(){
   const auto nf=read<uint32_t>(),nt=read<uint32_t>();
   if(nf>5000 || nt>200000 || !nf || !nt) throw std::runtime_error("invalid workload size");
   const V pivot=vertex();
@@ -83,6 +82,8 @@ int score(){
     const double yaw=read<double>(),roll=read<double>();
     const auto gate=read<uint32_t>();
     const bool upright=gate==(1u<<31);
+    if(roof_only && (!gate || gate>=(1u<<31)))
+      throw std::runtime_error("expected protected roof sample");
     Eigen::Quaterniond rotation(q[3],q[0],q[1],q[2]);
     if(!std::isfinite(rotation.norm()+yaw+roll) || std::abs(rotation.norm()-1.)>.002)
       throw std::runtime_error("invalid state");
@@ -109,24 +110,34 @@ int score(){
         // entirely below the lower wheel band (including the road).
         // The ordinary body score still includes the complete scene.
         const bool top=object.roof & gate;
+        if(roof_only && !top) continue;
         const bool side=upright ? object.bounds.high.z()>p.z()-.060 : bool(object.rail & gate);
-        double limit=wheel?0.:body.value;
+        double limit=(roof_only || wheel)?0.:body.value;
         if(top) limit=std::max(limit,roof.value);
-        if(side) limit=std::max(limit,rails.value);
+        if(!roof_only && side) limit=std::max(limit,rails.value);
         if(limit<=0. || box.distance2(object.bounds)>=limit*limit) continue;
         fcl::DistanceResultd result;
         const double gap=fcl::distance(part.model.get(),tf,object.model.get(),fixed,request,result);
-        if(!wheel) body.consider(gap,i,j);
+        if(!roof_only && !wheel) body.consider(gap,i,j);
         if(top) roof.consider(gap,i,j);
-        if(side) rails.consider(gap,i,j);
+        if(!roof_only && side) rails.consider(gap,i,j);
       }
     }
-    body.emit(); roof.emit();rails.emit();
+    if(!roof_only) body.emit();
+    roof.emit();
+    if(!roof_only) rails.emit();
   }
   return std::cin.peek()==std::char_traits<char>::eof() && std::cout.good()?0:2;
 }
 }
 int main(){
-  try { std::ios::sync_with_stdio(false); return score(); }
+  try {
+    std::ios::sync_with_stdio(false);
+    switch(read<uint32_t>()){
+      case 0x52323743u: return score<false>(); // full audit, 9 doubles per pose
+      case 0x52323752u: return score<true>();  // height sensitivity, 3 doubles
+      default: throw std::runtime_error("invalid header");
+    }
+  }
   catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

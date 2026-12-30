@@ -110,7 +110,19 @@ def summarize(run, legs, gates, geometry, joints):
     )
 
 
-def augment(paths, reports, openings, output):
+def startup_without_samples(folder, manifest):
+    """Allow a sealed header-only abort to be reported as a failed trial."""
+    journal = folder/"sensors.bin"
+    if (not manifest.get("error") or manifest.get("ready_wall_s") is not None or
+            manifest.get("observer_joints") or (folder/"trace.csv").exists() or
+            any(x.get("status") != "NOT_RUN" for x in manifest.get("legs", [])) or
+            not journal.is_file() or journal.stat().st_size != 8):
+        return False
+    return (journal.read_bytes() in (b"RM27IN01", b"RM27TM01") and
+            manifest.get("journal") == sha(journal))
+
+
+def measure(paths, reports, openings, jobs=1):
     """Evaluate sealed trials, retaining evidence digests and missing counts."""
     sim = Path(os.environ["RM27_BASE"]).parents[1]/"pnx-stimulation/rm_27_stimulation"
     scene = None
@@ -123,7 +135,7 @@ def augment(paths, reports, openings, output):
         if manifest.get("cad") and (folder/"trace.csv").is_file() and any(r.get("truth_n") for r in legs):
             if scene is None:
                 scene = clearance.build_scene(sim, openings)
-            mesh = clearance.analyse(folder, scene, openings, ROOT/".work/clearance")
+            mesh = clearance.analyse(folder, scene, openings, ROOT/".work/clearance", jobs)
             geometry.append(mesh)
             passages = passage_index(mesh)
             for gate in gates:
@@ -144,7 +156,8 @@ def augment(paths, reports, openings, output):
                                    body_contact_samples=(part["body"] or {}).get("touch_samples"))
                         break
         if (manifest.get("encoder_only") and manifest.get("observer_joints")) or (
-                manifest.get("journal") and (folder/"sensors.bin").is_file()):
+                manifest.get("journal") and (folder/"sensors.bin").is_file() and
+                not startup_without_samples(folder, manifest)):
             encoder = hinge.audit(folder)
             run["encoder_source"] = encoder["encoder_source"]
             joints.append(encoder)
@@ -162,6 +175,14 @@ def augment(paths, reports, openings, output):
                                 encoder_peak_yaw_rad=visit.get("peak_yaw_rad"),
                                 forecast_warnings=visit.get("opening_warnings"))
         run.update(summarize(run, legs, gates, mesh, encoder))
+    return geometry, joints
+
+
+def write(output, reports, geometry, joints):
     for file, records in (("clearance.json", geometry), ("hinge.json", joints)):
         (output/file).write_text(json.dumps(records, indent=2, allow_nan=False)+"\n")
     print("full_verified", sum(bool(r[0]["full_verified"]) for r in reports), "/", len(reports))
+
+
+def augment(paths, reports, openings, output):
+    write(output, reports, *measure(paths, reports, openings))

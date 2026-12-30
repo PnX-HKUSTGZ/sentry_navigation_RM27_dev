@@ -19,6 +19,18 @@ RUN_FIELDS = (
     "run", "course", "profile", "actor", "sim", "sim_digest", "revision", "map",
     "map_hash", "map_name", "code", "protocol", "config", "random_seed", "sample_pattern", "distance_only",
     "dropout", "boot_shadow", "cancel_phase", "relocalize", "hold_seconds",
+    "sensor_profile", "sensor_seed", "sensor_verified", "flatten_time", "returns_median",
+    "real_trace", "field_verified", "field_inputs_matched", "field_windows", "field_imu_hz",
+    "field_lidar_hz", "field_head_age_ms", "field_head_p95_ms", "field_points", "field_gaps",
+    "field_max_gap_ms", "field_unsafe_ticks", "field_speed_mps", "field_zero_s", "field_brake_m",
+    "field_trust_s", "field_resume_s",
+    "self_returns_median", "deskew_p95_ms", "deskewed", "model_end_age_ms", "scene_stops",
+    "model_imu_loss", "model_skipped", "drive_verified", "drive_mean_ms", "drive_estimate_ms",
+    "drive_expired", "drive_dropped_motion", "drive_dropped_stop", "drive_first_expiry_s",
+    "drive_expiry_reason", "helper_failures", "forced_shutdown",
+    "relocalization_verified", "relocalization_events", "relocalization_max_s",
+    "relocalization_max_xy_m", "relocalization_max_yaw_deg", "relocalization_max_cmd_mps",
+    "boot_delay_s", "boot_removed", "brake_settled_s", "circuit_passed",
     "evaluation_passed", "full_verified", "incomplete", "failure", "route_stopped",
     "clean_exit", "avoidance_passed", "corridor_audit", "cad_passed", "cad_missing",
     "encoder_passed", "encoder_verified", "encoder_passages", "encoder_excursions",
@@ -28,6 +40,7 @@ RUN_FIELDS = (
     "path_m", "xy_rmse_cm", "live_xy_rmse_cm", "live_rate", "yaw_rmse_deg", "z_rmse_cm",
     "initial_xy_m", "initial_yaw_deg", "max_endpoint_m", "max_endpoint_yaw_deg",
     "min_gap_m", "overlap_samples", "body_min_m", "side_min_m", "roof_min_m",
+    "actor_path_m", "actor_sensor_wait_s", "max_linear_cmd_mps",
     "gates", "corridor_confirmed", "search_backend", "peak_mib", "cpu_s_per_sim_s",
     "scan_p95_ms", "source_sha256", "profiled_legs", "height_variation_m", "height_excess_m",
     "climbs", "descents")
@@ -123,8 +136,18 @@ def polylines(path, x, y, clock, group=None, interval=.18, elevation=False):
     return paths
 
 
+def recorded_names(file):
+    """Annotate archived trials by identity and digest, never by folder name alone."""
+    if not file.is_file():
+        return {}
+    with file.open(newline="") as stream:
+        return {(row.get("run"), row.get("source_sha256")): row["test"]
+                for row in csv.DictReader(stream) if row.get("test") and row.get("source_sha256")}
+
+
 def prepare(paths, reports, root):
     maps, runs = {}, []
+    names = recorded_names(Path(__file__).resolve().parents[1] / "transfer/results.csv")
     for folder, (run, legs, gates, actors) in zip(paths, reports, strict=True):
         item = pack(run, RUN_FIELDS)
         if item.get("run") != folder.parent.name+"/"+folder.name:
@@ -132,6 +155,9 @@ def prepare(paths, reports, root):
         trial_raw = (folder/"trial.json").read_bytes()
         if hashlib.sha256(trial_raw).hexdigest() != item["source_sha256"]:
             raise ValueError("Trial changed during retrospective review")
+        name = names.get((item["run"], item["source_sha256"]))
+        if name:
+            item["test"] = name
         trial = json.loads(trial_raw)
         digest = item.get("map_hash")
         if digest and digest not in maps:

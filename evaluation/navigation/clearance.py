@@ -224,7 +224,33 @@ def observations(snapshot,openings,windows=()):
     return labels,trace[:,0],gate,valid,states,details
 
 
-def analyse(folder,scene,openings,kernel):
+def distances(kernel, names, pivot, geometry, states, jobs):
+    """Run the same sealed per-pose mesh query in parallel, keeping input order."""
+    poses = np.frombuffer(states, dtype=f"V{struct.calcsize('<9dI')}")
+    if not 0 < len(poses) <= 200000 or jobs < 1:
+        raise ValueError("invalid clearance workload")
+    # Stride to distribute expensive tunnel poses evenly. Each kernel
+    # builds its own BVH, so don't split very short traces unnecessarily.
+    n = min(jobs, max(1, len(poses)//512), os.cpu_count() or 1)
+
+    def query(i):
+        group = poses[i::n]
+        header = struct.pack("<III3d", 0x52323743, len(names), len(group), *pivot)
+        out = subprocess.run([kernel], input=header+geometry+group.tobytes(),
+                             stdout=subprocess.PIPE, check=True)
+        return np.frombuffer(out.stdout, dtype="<f8").reshape(len(group), 3, 3)
+
+    if n == 1:
+        return query(0)
+    from concurrent.futures import ThreadPoolExecutor
+    data = np.empty((len(poses), 3, 3))
+    with ThreadPoolExecutor(max_workers=n) as workers:
+        for i, group in enumerate(workers.map(query, range(n))):
+            data[i::n] = group
+    return data
+
+
+def analyse(folder,scene,openings,kernel,jobs=1):
     run=json.loads((folder/"trial.json").read_text())
     digest=sha(Path(os.environ["RM27_SIM_PREFIX"]).parent/"SHA256SUMS")
     if run.get("sim_digest")!=digest:
@@ -234,10 +260,8 @@ def analyse(folder,scene,openings,kernel):
     status=folder/"status.jsonl"
     windows=list(upright_windows(list(map(json.loads,status.read_text().splitlines()))))
     labels,times,gate,valid,states,details=observations(snapshot,openings,windows)
-    header=struct.pack("<III3d",0x52323743,len(names),int(valid.sum()),*pivot)
-    out=subprocess.run([kernel],input=header+geometry+states,stdout=subprocess.PIPE,check=True)
     data=np.full((len(labels),3,3),np.nan)
-    data[valid]=np.frombuffer(out.stdout,dtype="<f8").reshape(-1,3,3)
+    data[valid]=distances(kernel, names, pivot, geometry, states, jobs)
     def nearest(mask,category):
         choose=np.flatnonzero(mask & valid & (data[:,category,1]>=0))
         if not len(choose):

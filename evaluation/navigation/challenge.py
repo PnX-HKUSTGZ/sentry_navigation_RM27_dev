@@ -14,6 +14,13 @@ import numpy as np
 from scipy.ndimage import distance_transform_edt
 
 
+def ready_after_spawn(status, created, now):
+    """Need fresh sensor input after loading a test vehicle in Gazebo."""
+    scan = status.get("scan")
+    return bool(status.get("trusted") and isinstance(scan, (int, float)) and
+                scan > created and -.03 <= now-scan <= .18)
+
+
 @dataclass(frozen=True)
 class VehicleScript:
     """A fixed validation vehicle schedule. Intervals are [start, stop)."""
@@ -35,6 +42,22 @@ class VehicleScript:
             if begin <= elapsed < end:
                 return vx, vy
         return 0., 0.
+
+
+def shuttle(start, end, duration, pause, *windows):
+    """Drive out and back on a fixed clock. A window is (start time, round trips)."""
+    if not (duration > 0 and pause >= 0 and math.isfinite(pause) and windows):
+        raise ValueError("Invalid shuttle schedule")
+    vx, vy = ((b-a)/duration for a, b in zip(start, end, strict=True))
+    segments = []
+    for first, trips in windows:
+        if not isinstance(trips, int) or trips < 1:
+            raise ValueError("Expected at least one round trip")
+        for leg in range(2*trips):
+            begin = first + leg*(duration+pause)
+            direction = -1 if leg % 2 else 1
+            segments.append((begin, begin+duration, direction*vx, direction*vy))
+    return VehicleScript(*start, tuple(segments))
 
 
 def sample_goals(grid, origin, resolution, seed, count, *, cross_field=False):

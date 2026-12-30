@@ -6,7 +6,7 @@ WORK = Path(__file__).resolve().parents[2] / ".work"
 
 
 def names(work=WORK, *, reference=False):
-    saved = sorted(p.name for p in work.glob("learned-*") if p.is_dir()
+    saved = sorted(p.name for pattern in ("learned-*", "slam-*") for p in work.glob(pattern) if p.is_dir()
                    and not p.is_symlink() and (p/"terrain.json").is_file())
     return (["map"] if reference else []) + ["coarse", "drawing", "adapted", "updated", *saved]
 

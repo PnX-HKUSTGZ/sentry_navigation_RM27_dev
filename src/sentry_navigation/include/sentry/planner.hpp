@@ -34,11 +34,70 @@ struct Track {
     V2 low=V2::Zero(),high=V2::Zero();
     int observations=0;
   };
-  Bounds box{};
+  Bounds box{},measured{};
+  Bounds strip{};  // uncensored extrema and hit count for the parking monitor
+  // Two successive full exposures, separate from the union used to
+  // reserve a parked footprint. Inferred corners never provide motion.
+  struct Edges {
+    Bounds older{},previous{};
+    double begin=-1.,end=-1.;
+    V2 update(const Bounds& sample,const Bounds& history,double t);
+  } edges{};
   bool unseen=false;  // last observed footprint only, never an extrapolated detection
+  // A controller-only projection of a confirmed closing parked face.
+  // No synthetic scan displacement or new observation time is attached.
+  bool closing_face=false;
+  static constexpr double closing_horizon=.62;
   V2 observed_span=V2::Zero();
   double span_stamp=-1.;
   int span_count=0;
+  int split_axis=-1; // ambiguous centroid along a scan partition
+  // Two recent displacements can indicate a departure before velocity
+  // convergence. A tentative displacement may only request braking.
+  V2 brake_hint=V2::Zero();
+  V2 inbound=V2::Zero();  // last coherent motion, for short reversals only
+  double moving_stamp=-1.;
+  // A stop permits a short move along the shoulder only. A broad,
+  // stable outline still cannot rule out a delayed reversal.
+  static constexpr double max_return=1.13,return_time=2.15;
+  bool observedStop(double t) const {
+    if(id<=0 || unseen || !shapeKnown() || moving_stamp<0. || t<stamp || t-stamp>.18 ||
+       stamp-moving_stamp<1.08 || measured.observations<6 || box.observations<6 ||
+       edges.end!=stamp || !edges.older.observations || !edges.previous.observations ||
+       edges.end-edges.begin<.055 || edges.end-edges.begin>.15 ||
+       !brake_hint.isZero() || last_step.norm()>.050 ||
+       (last_measurement-p).norm()>.060) return false;
+    const V2 change=(edges.previous.high-edges.older.high).cwiseAbs().cwiseMax(
+                     (edges.previous.low-edges.older.low).cwiseAbs());
+    return change.maxCoeff()<.055;
+  }
+  static constexpr double return_release=2.4;
+  double returnSpeed() const {return std::clamp(1.25*inbound.norm(),.83,1.32);}
+  // A speed estimate can converge to zero while an observed vehicle
+  // pauses before reversing. Only the last coherent inbound motion sets
+  // the direction of this short reservation. Count the entire blind
+  // interval against its age; a new glimpse cannot restart its clock.
+  V2 returnSweep(double t) const {
+    if(id<=0 || hits<4 || unseen || moving_stamp<0. || moving_stamp>stamp ||
+       t<stamp || t-stamp>lifetime() || t-moving_stamp>return_time ||
+       inbound.squaredNorm()<.38*.38 || v.dot(inbound)>.55*inbound.squaredNorm())
+      return V2::Zero();
+    const double extent=std::min({max_return,(.90+t-stamp)*returnSpeed(),
+                                  (return_time+moving_stamp-t)*return_release});
+    return -std::max(0.,extent)*inbound.normalized();
+  }
+  // The observed reversal interval is the minimum of an increasing
+  // blind travel distance and a falling time budget. Their intersection
+  // (or the present time) bounds the entire remaining interval, even
+  // without another exposure. Do not extrapolate beyond a new motion.
+  double remainingReturn(double t) const {
+    if(returnSweep(t).isZero()) return 0.;
+    const double peak=returnSpeed();
+    const double present=(.90+t-stamp)*peak;
+    const double residual=(return_time+moving_stamp-t)*return_release;
+    const double peak_at=std::max(0.,(residual-present)/(peak+return_release));
+    return std::min({max_return,present+peak_at*peak,residual});
+  }
   bool shapeKnown() const {
     return parked() && !departing && box.observations>=3 && v.isZero() && !surface();
   }
@@ -65,10 +124,11 @@ struct Track {
     const V2 gap=(box.low-point).cwiseMax(point-box.high).cwiseMax(0.);
     return std::max(disk,gap.norm()-.070);
   }
-  bool crossesStop(const V2& from,const V2& velocity,const V2& command,double t) const;
+  bool crossesStop(const V2& from,const V2& velocity,const V2& command,double t,
+                   double delay=0.) const;
   void correct(const V2& center,double extent,double t);
   bool correctFragment(const Bounds& face,double extent,double t);
-  void observeBounds(const Bounds& view);
+  void observeBounds(const Bounds& view,const Bounds* returns=nullptr);
 };
 inline constexpr double kGradeWeight=8.;  // equivalent seconds per metre of elevation change
 
@@ -77,6 +137,9 @@ struct Passage {
   V2 entry=V2::Zero(),exit=V2::Zero();
   double spacing=0.,travel_time=0.;
   std::vector<double> limits;
+  // Length of the verified run-out after the rear axle has left
+  // the protected part of a shallow downhill passage.
+  double level_runout=0.;
   // An open, diagonal gap uses a fixed upright orientation. It is never
   // an alternative way through a reserved low gate.
   double margin=0.;
@@ -88,6 +151,7 @@ struct Passage {
   // Extra search cost for traversing a grade, distinct from execution
   // time. A protected link can descend and rise even with level landings.
   double grade_cost=0.;
+  double climb_sine=0.;  // wheelbase-scale uphill pitch, zero if unverified
   // Fraction of the additional detour penalty to waive when the
   // crossing itself supplies an elevation change needed by the goal.
   double requiredGrade(double start_z,double entry_z,double exit_z,double goal_z) const;
@@ -104,17 +168,39 @@ struct Passage {
   // shift the speed profile relative to a ramp.
   double speed(double remaining) const;
   double command(double remaining,double measured,bool feedback) const;
+  double recover(double remaining,double measured,double requested,double delay) const;
 };
 struct Waypoint {
   V2 p;
   double s,speed;
 };
+// A single measured stationary face can constrain a short translation at
+// a known yaw. The normal planner still needs space for a full revolution.
+struct ParkedApproach {
+  int id=0,axis=0,sign=0;
+  V2 pivot=V2::Zero();
+  static constexpr double yaw_limit=.040;
+  // Keep an extra 35 mrad of swept hull in the translation and brake
+  // prediction, even when the measured heading is on the desired axis.
+  static constexpr double swept_yaw=.075;
+  // The requested centre must fit at rest. Every actual and predicted
+  // position additionally needs the rolling clearance, even during SETTLE.
+  static constexpr double stopped=.032,rolling=.045;
+  static bool aligned(double yaw,double rate=0.){
+    return std::abs(std::remainder(yaw,kPi/2))+.16*std::abs(rate)<=yaw_limit;
+  }
+  double margin(const Track& o,const V2& p,double t) const;
+  double goalMargin(const Track& o,const V2& goal,double t) const;
+  bool stationaryHold(const std::vector<Track>& tracks,double t) const;
+};
+
 struct Plan {
   std::vector<Waypoint> points;
   std::optional<Passage> crossing;
   // Ordinary waypoints begin/end at these pivots when the parked
   // heading fits a corner that the axial travel footprint cannot enter.
   std::optional<V2> departure,approach;
+  std::optional<ParkedApproach> parked;
   struct Lane {
     V2 axis;
     double length;
@@ -127,7 +213,10 @@ struct Plan {
   std::string error;
   // A temporary approach stops short of a moving vehicle's path. It
   // never replaces the requested goal or admits a passage.
-  bool yielding=false;
+  bool yielding=false,bypassing=false;
+  // True only if the relaxed static graph, including every portal,
+  // cannot connect the actual start and goal cells.
+  bool disconnected=false;
   bool valid() const {return !points.empty();}
 };
 struct PlannerConfig {
@@ -137,6 +226,9 @@ struct PlannerConfig {
   bool shortest=false, sweep=true, axis_fallback=false;
   bool gate_profile=true;
   bool prefer_level=true;  // disabled only in the offline paired route audit
+  double drive_delay=0.;
+  double landing_limit=0.;  // optional speed ceiling across a steep downhill break
+  bool field_grade=false;
 };
 class Planner {
  public:
@@ -146,6 +238,10 @@ class Planner {
   // crossing. t remains the absolute stamp used for moving obstacles.
   Plan plan(const V2& from,const V2& to,const std::vector<Track>& tracks,double t,
             int avoid_gate=-1,double start_yaw=0.,double goal_yaw=0.,double elapsed_s=0.);
+  Plan crossingStep(const V2& p,const V2& end,const V2& goal,
+                    const std::vector<Track>& tracks,double t);
+  Plan busyApproach(const V2& p,const V2& goal,const std::vector<Track>& tracks,double t,
+                    int avoid,double yaw,double target_yaw,double elapsed);
   bool standable(int i) const {return i>=0 && i<int(cost_.size()) && cost_[i]>0;}
   bool standable(const V2& p) const {return standable(world_.cell(p));}
   bool poseClear(const V2& p,double heading) const {
@@ -163,15 +259,23 @@ class Planner {
                   const V2& support=V2::Zero()) const;
   bool spinSegment(const V2& a,const V2& b) const;
   bool laneCapture(const V2& from,const V2& to,double error,double rate) const;
+  bool liftChord(const V2& from,const V2& to,double yaw,double rate,const V2& velocity) const;
   std::optional<V2> bayLanding(const V2& p) const;
   bool needsDock(const V2& p,double yaw) const;
   bool dockingPose(const V2& p,double yaw) const;
   bool dockClear(const V2& from,const V2& to,double yaw) const;
+  std::optional<ParkedApproach> beside(const V2& goal,double yaw,
+                                      const std::vector<Track>& tracks,double t) const;
+  V2 besideAim(const ParkedApproach& face,const V2& goal,
+               const std::vector<Track>& tracks,double t) const;
+  bool besideClear(const ParkedApproach& face,const V2& from,const V2& goal,
+                   const std::vector<Track>& tracks,double t) const;
   std::optional<V2> dockGuide(const V2& pivot,const V2& from,const V2& to,
                               double yaw,double measured) const;
   std::optional<V2> bayStep(const V2& from,const V2& to,double yaw) const;
   bool viewShift(const V2& from,const V2& to,double yaw) const;
-  V2 escape(const V2& from,const V2& goal,const std::vector<Track>& tracks,double t) const;
+  V2 escape(const V2& from,const V2& goal,const std::vector<Track>& tracks,double t,
+            const std::function<bool(const V2&)>& allowed={}) const;
   V2 yieldVelocity(const V2& from,const V2& previous,const std::vector<Track>& tracks,double t,
                    const std::function<bool(const V2&)>& allowed={}) const;
   std::optional<V2> turningPoint(const V2& from,const V2& goal,
@@ -213,7 +317,10 @@ class Planner {
     return {axialSupport(yaw)+.001,std::sqrt(2.)*(axialSupport(yaw+kPi/4)+.001)};
   }
   bool chordClear(int i,const V2& a,const V2& b,Footprint body,bool departing=false) const;
-  void obstacles(const V2& from,const V2& goal,const std::vector<Track>& tracks,double t);
+  void obstacles(const V2& from,const V2& goal,const std::vector<Track>& tracks,double t,
+                 std::optional<V2> mission=std::nullopt);
+  Plan search(const V2& from,const V2& to,const std::vector<Track>& tracks,double t,
+              int avoid_gate,double start_yaw,double goal_yaw,double elapsed_s);
   std::optional<V2> yieldPoint(const std::vector<Waypoint>& path,
                                const std::vector<Track>& tracks,double t) const;
   bool fits(const V2& p,Footprint body) const;

@@ -11,6 +11,10 @@ import numpy as np
 from report import joint_yaw_error, sha
 
 
+class JournalLimit(ValueError):
+    """A complete record followed by the writer's terminal size marker."""
+
+
 def encoder_samples(file):
     """Skip point and inertial payloads. Refuse partial diagnostic files."""
     def read_doubles(count):
@@ -21,18 +25,26 @@ def encoder_samples(file):
 
     size = file.stat().st_size
     with file.open("rb") as stream:
-        if stream.read(8) != b"RM27IN01":
+        magic = stream.read(8)
+        if magic not in (b"RM27IN01", b"RM27TM01"):
             raise ValueError("Incorrect journal format")
         while tag := stream.read(1):
             if tag == b"i":
                 stream.seek(56, 1)
             elif tag == b"j":
                 yield read_doubles(5)
-            elif tag in (b"s", b"a"):
+            elif magic == b"RM27IN01" and tag in (b"s", b"a"):
                 _, n = read_doubles(2)
                 if not (0 <= n <= 69120 and n == int(n)):
                     raise ValueError("Invalid scan size")
                 stream.seek(12 * int(n), 1)
+            elif magic == b"RM27TM01" and tag == b"r":
+                _, n, duration = read_doubles(3)
+                if not (0 < n <= 69120 and n == int(n) and 0 < duration <= .120):
+                    raise ValueError("Invalid rolling scan")
+                stream.seek(16 * int(n), 1)
+            elif tag == b"!" and stream.tell() == size:
+                raise JournalLimit("Sensor journal reached its size limit")
             else:
                 raise ValueError("Invalid record or journal limit reached")
         if stream.tell() != size:
@@ -124,7 +136,7 @@ def inspect_interval(series, gate, begin, end, raised):
     return info
 
 
-def observed_joints(file, digest):
+def observed_joints(file, digest, *, allow_empty=False):
     """Read the passive observer's separate, unrelayed joint stream."""
     if sha(file) != digest:
         raise ValueError("Observer encoder digest mismatch")
@@ -132,7 +144,7 @@ def observed_joints(file, digest):
         if f.read(8) != b"RM27ENC1" or (file.stat().st_size-8) % 40:
             raise ValueError("Malformed observer encoder file")
         series = np.fromfile(f, dtype="<f8").reshape(-1, 5)
-    if not len(series) or not np.isfinite(series).all() or (np.diff(series[:, 0]) <= 0).any():
+    if (not len(series) and not allow_empty) or not np.isfinite(series).all() or (np.diff(series[:, 0]) <= 0).any():
         raise ValueError("Non-finite or unordered observer encoder samples")
     return series
 
@@ -142,16 +154,40 @@ def audit(folder):
     source = folder / "sensors.bin"
     observer = manifest.get("observer_joints")
     received = None
-    if manifest.get("encoder_only"):
+    # Rolling fixtures always seal independent, unperturbed encoders for
+    # CAD. If a sensor journal exists, validate BOTH streams and report
+    # what navigation actually received, including simulated interruptions.
+    dual = bool(manifest.get("sensor_profile") and manifest.get("journal"))
+    if dual and manifest.get("cad") and not observer:
+        raise ValueError("Missing independent fixture encoders")
+    if manifest.get("encoder_only") and not dual:
         if not manifest.get("cad") or not observer or manifest.get("journal") or source.exists():
             raise ValueError("Missing or inconsistent observer-only recording")
     else:
         if not manifest.get("journal") or not source.is_file() or manifest["journal"] != sha(source):
             raise ValueError("Sensor digest mismatch")
-        received = np.asarray(list(encoder_samples(source)), dtype=float).reshape(-1, 5)
+        try:
+            received = np.asarray(list(encoder_samples(source)), dtype=float).reshape(-1, 5)
+        except JournalLimit:
+            # A long failure waiting for localization can exhaust the
+            # diagnostic budget. Retain that failure in the batch, with
+            # no credited encoder samples. Never certify a partial stream.
+            if not (manifest.get("error") and manifest.get("real_trace") and
+                    "sim_exit" in manifest and 95*1024**2 < source.stat().st_size <= 96*1024**2):
+                raise
+            return dict(run=folder.parent.name+"/"+folder.name, node=manifest["code"],
+                        status=sha(folder/"status.jsonl"), upright=[], journal=manifest["journal"],
+                        samples=0, observer_joints=observer, encoder_source="journal_limit", passages=[])
     status = folder / "status.jsonl"
     rows = list(map(json.loads, status.read_text().splitlines()))
-    readings = observed_joints(folder/"observer_joints.bin", observer) if observer else received
+    # Gazebo can fail to initialize rendering before sending any encoder
+    # samples. Keep this failed start in the batch; an empty stream can
+    # never certify a run (summarize requires positive sample counts).
+    failed_start = bool(manifest.get("error") and "sim_exit" in manifest and manifest.get("legs")
+                        and all(leg.get("status") == "NOT_RUN" and "start" not in leg
+                                for leg in manifest["legs"]))
+    readings = (observed_joints(folder/"observer_joints.bin", observer, allow_empty=failed_start)
+                if observer else received)
     visits = []
     for item in windows(rows):
         visit = inspect_interval(readings, *item)

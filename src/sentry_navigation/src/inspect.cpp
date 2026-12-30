@@ -1,10 +1,69 @@
 #include "sentry/localizer.hpp"
+#include "sentry/estimator.hpp"
+#include <algorithm>
+#include <fstream>
+#include <string_view>
 #include "sentry/planner.hpp"
 #include "sentry/perception.hpp"
 #include <iostream>
 #include <nlohmann/json.hpp>
 
 namespace {
+// Retest overlap logic on just the delayed scans and the first fresh
+// references. No global map, pose trace or previous registration result.
+int viewReplay(const char* file){
+  using namespace sentry;
+  std::ifstream in(file,std::ios::binary);
+  char magic[8];
+  if(!in.read(magic,8) || (std::string_view(magic,8)!="RM27GAP1" &&
+                           std::string_view(magic,8)!="RM27GAP2") ||
+     std::filesystem::file_size(file)>16*1024*1024) return 2;
+  StationaryViews stopped;
+  BrakingViews braking;
+  double anchor=-1.,last=-1.;
+  int samples=0;
+  char kind;
+  while(in.get(kind)){
+    std::array<double,4> header;
+    if((kind!='d' && kind!='f') || !in.read(reinterpret_cast<char*>(header.data()),sizeof(header))) return 2;
+    const auto [reference,t,yaw,count]=header;
+    if(!std::isfinite(reference+t+yaw+count) || reference<0 || t<=reference ||
+       count<1 || count>69120 || count!=std::floor(count)) return 2;
+    Cloud points(static_cast<size_t>(count));
+    static_assert(sizeof(Cloud::value_type)==12);
+    if(!in.read(reinterpret_cast<char*>(points.data()),points.size()*12) ||
+       !std::all_of(points.begin(),points.end(),[](auto& p){return p.allFinite();})) return 2;
+    if(kind=='d' && magic[7]=='2'){
+      std::vector<float> times(points.size());
+      if(!in.read(reinterpret_cast<char*>(times.data()),times.size()*sizeof(float)) ||
+         !std::all_of(times.begin(),times.end(),ExposureEdges::valid)) return 2;
+    }
+    if(anchor!=reference){
+      anchor=reference;last=-1.;stopped={};braking={};
+    }
+    if(t<=last) return 2;
+    last=t;
+    ++samples;
+    if(kind=='d'){
+      stopped.add(anchor,t,yaw,points);
+      braking.add(anchor,t,yaw,points);
+    }
+    nlohmann::json row{{"t",t},{"age_s",t-anchor},{"yaw",yaw},{"fresh",kind=='f'},
+      {"views",stopped.count()},{"split",stopped.split()},{"braking",braking.count()},
+      {"quiet_s",braking.settled()}};
+    if(kind=='f'){
+      if(auto s=stopped.unobserved(anchor,t,yaw,points)) row["static_bound_s"]=*s;
+      if(auto s=braking.unobserved(anchor,t,yaw,points)) row["braking_bound_s"]=*s;
+    }else if(const auto& m=stopped.overlap();m.pairs){
+      row["pairs"]=m.pairs;row["support"]=m.support;row["residual"]=m.residual;
+      row["planar"]=m.planar;row["shift_m"]=m.pose.p.norm();
+      row["turn_rad"]=m.pose.q.angularDistance(Q::Identity());
+    }
+    std::cout<<row.dump()<<'\n';
+  }
+  return in.eof() && samples>0?0:2;
+}
+
 int trackReplay(){
   using namespace sentry;
   using Json=nlohmann::json;
@@ -48,6 +107,7 @@ int trackReplay(){
 int main(int argc,char**argv) {
   using namespace sentry;
   if(argc==2 && std::string(argv[1])=="tracks") return trackReplay();
+  if(argc==3 && std::string_view(argv[1])=="gap") return viewReplay(argv[2]);
   if(argc==2 && std::string(argv[1])=="envelope"){
     std::cout<<nlohmann::json{{"knots",kSupportKnots},{"radius",kRadius}}.dump()<<'\n';
     return 0;
@@ -78,10 +138,11 @@ int main(int argc,char**argv) {
     }
     return 0;
   }
-  Localizer localizer(map);
-  const bool use_cuda=argc>3 && std::string(argv[3])=="cuda";
+  const bool audit=argc>3 && std::string(argv[3])=="check-cuda";
+  const bool use_cuda=audit || (argc>3 && std::string(argv[3])=="cuda");
+  Localizer localizer(map,use_cuda);
   auto localize=[&](const Cloud& points,double joint,int side,const Q& level){
-    auto loc=localizer.acquire(points,joint,level,use_cuda,side);
+    auto loc=localizer.acquire(points,joint,level,use_cuda,side,{},{},{},audit);
     auto base=loc.best.pose*mount(joint).inverse();
     std::cout<<nlohmann::json{{"ok",loc.confident()},{"backend",loc.backend},{"detail",loc.reason},
        {"n",loc.hypotheses},{"search_ms",loc.search_ms},{"refine_ms",loc.refine_ms},

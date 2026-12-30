@@ -14,7 +14,7 @@ import xml.etree.ElementTree as xml
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "evaluation/navigation")]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "evaluation/navigation"), str(ROOT)]
 from adapt import wall_gradients
 from adapt import fit_passages, multiview, passage_edges, passage_views, free_obstacles
 from adapt import boundary_rays, bounded_interior, new_structures, ground_updates, visible_exterior
@@ -26,17 +26,449 @@ from report import wall_ends, check_crossing, check_corridor, corridor_mask, sam
 from clearance import boundary_boxes, box, observations as cad_observations, PARTS, UPRIGHT
 from clearance import perimeter_model, requested_perimeter
 from envelope import certificate, moving_radius
-from dropout import channels, eligible, grade, mask_lidar
+from dropout import channels, eligible, exposure_yaw, grade, mask_lidar
 from hinge import encoder_samples, inspect_interval, windows, observed_joints, upright_windows, inspect_upright
 from hinge import audit as hinge_audit
 from criteria import vehicle_passed, checks, hold_metrics, shadow_metrics
-from challenge import VehicleScript, sample_goals
+from challenge import VehicleScript, ready_after_spawn, sample_goals, shuttle
 from priors import names, default_prior
 from evidence import match_visits, passage_metrics, summarize
 from occlusion import conditions, summarize as summarize_masks
 from replay import encode, score, select, sha, validated_source
 from compare_bootstrap import compare as compare_cold
 from bootstrap import decode_batch, grade as boot_grade, route_halves, windows as boot_windows
+from report import sensor_diagnostics
+from retrack import paired
+import field_trace
+import batch
+
+
+class ParallelEvaluation(unittest.TestCase):
+    def test_gpu_replay_keeps_input_order_and_original_maps(self):
+        from unittest.mock import patch
+        import retrack
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"sentry_retrack").write_bytes(b"estimator")
+            trials = []
+            for key in ("drawing", "updated"):
+                target = root/".work"/key
+                target.mkdir(parents=True)
+                (target/"terrain.json").write_text(key)
+                trial = root/".work"/"runs"/key/"01"
+                trial.mkdir(parents=True)
+                (trial/"trial.json").write_text(json.dumps(dict(
+                    map_name=key, terrain=retrack.sha(target/"terrain.json"))))
+                (trial/"trace.csv").write_text("scoring after replay")
+                trials.append(trial)
+            def replay(options):
+                self.assertTrue(options.cuda)
+                self.assertEqual(options.map, options.trial.parent.name)
+                return [], dict(backend="cuda", estimator=retrack.sha(root/"sentry_retrack"),
+                                frames=5, terrain=retrack.sha(root/".work"/options.map/"terrain.json"))
+            args = Namespace(trial=trials, map="recorded", jobs=4, cuda=False)
+            with patch.object(retrack, "ROOT", root), patch.dict("os.environ", NAV_BIN=tmp), \
+                    patch.object(retrack, "evaluate", side_effect=replay):
+                batch = retrack.evaluate_pool(args)
+                self.assertEqual(batch["jobs"], 2)
+                self.assertEqual(batch["frames"], 10)
+                self.assertEqual([r["run"] for r in batch["runs"]], ["drawing/01", "updated/01"])
+                with self.assertRaisesRegex(ValueError, "Duplicate"):
+                    retrack.evaluate_pool(Namespace(**{**vars(args), "trial": trials*2}))
+                (root/".work"/"updated"/"terrain.json").write_text("changed")
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    retrack.evaluate_pool(args)
+
+    def test_affinity_respects_sibling_groups_and_control_reservation(self):
+        groups = [[2, 3], [4], [6, 7], [8, 9], [16, 17], [20]]
+        self.assertEqual(batch.partition([], 3, "shared"), [{}, {}, {}])
+        self.assertEqual(batch.partition(groups, 3, "worlds"), [
+            {"world": [2, 3, 8, 9]}, {"world": [4, 16, 17]}, {"world": [6, 7, 20]}])
+        for masks in batch.partition(groups, 3, "split"):
+            self.assertEqual(masks["control"], [20])
+            self.assertEqual(masks["world"], [2, 3, 4, 6, 7, 8, 9, 16, 17])
+        with self.assertRaises(ValueError):
+            batch.partition(groups, 4, "worlds")
+        with self.assertRaises(ValueError):
+            batch.partition(groups, 1, "unrecognized")
+
+    def test_gpu_sampling_keeps_devices_and_unsupported_fields_separate(self):
+        data = batch.gpu_load(["0, 5, 250, N/A", "0, 15, 310, 23.1", "1, N/A, 30, nan",
+                               "No devices were found", "0, 7"])
+        self.assertEqual(data["0"]["util_pct"], dict(samples=2, mean=10, peak=15))
+        self.assertEqual(data["0"]["power_w"]["samples"], 1)
+        self.assertEqual(data["1"], {"used_mib": dict(samples=1, mean=30, peak=30)})
+
+    def test_shared_and_per_case_arguments_and_repeat_labels(self):
+        rows = batch.cases(["driver=--sensor-profile driver", "noise=--sensor-profile stress"],
+                           ["six_gate", "--map", "updated"], 2)
+        self.assertEqual([r["label"] for r in rows], ["driver-01", "driver-02", "noise-01", "noise-02"])
+        self.assertEqual(rows[0]["args"], ["six_gate", "--map", "updated", "--sensor-profile",
+                                           "driver", "--cad", "--cuda"])
+        self.assertEqual(batch.cases(["a=baseline", "b=field"], ["--cad"], 1)[1]["args"],
+                         ["field", "--cad", "--cuda"])
+        self.assertEqual(batch.cases([], ["baseline"], 1, cpu=True)[0]["args"], ["baseline", "--cad"])
+        self.assertEqual(batch.cases([], ["baseline", "--cuda"], 1)[0]["args"].count("--cuda"), 1)
+        with self.assertRaises(ValueError):
+            batch.cases(["a=baseline --cuda"], [], 1, cpu=True)
+        for flags in (["../other=--cad"], ["a=--domain=44"], ["a=--repe 3"],
+                      ["one=", "one="], ["a=--help"]):
+            with self.assertRaises(ValueError):
+                batch.cases(flags, [], 1)
+
+    def test_worker_relocks_its_parent_file_and_cannot_claim_another_domain(self):
+        import fcntl
+        import os
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"simulation.lock"
+            with path.open("a") as parent, path.open("a") as other, (Path(folder)/"other").open("a") as bad:
+                fcntl.flock(parent, fcntl.LOCK_EX)
+                env = {"RM27_BATCH_FD": str(parent.fileno()),
+                       "RM27_BATCH_INFO": json.dumps(dict(domain=50, jobs=2))}
+                with patch.dict(os.environ, env):
+                    descriptor, info = batch.inherited_lock(other, "evaluate", 50, 1)
+                    self.assertEqual(info["jobs"], 2)
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for params in ((bad, "evaluate", 50, 1), (other, "run", 50, 1),
+                               (other, "evaluate", 60, 1), (other, "evaluate", 50, 2)):
+                    with patch.dict(os.environ, env), self.assertRaises(RuntimeError):
+                        batch.inherited_lock(*params)
+
+    def test_report_keeps_order_and_duplicate_data_fields(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from report import analyse_trials
+        from unittest.mock import patch
+        paths = [Path(str(i)) for i in range(5)]
+        with patch("report.analyse", side_effect=lambda path, _: [path.name]*2), \
+                patch("concurrent.futures.ProcessPoolExecutor", return_value=ThreadPoolExecutor(3)):
+            serial = analyse_trials(paths, [], False, 1)
+            self.assertEqual(serial, analyse_trials(paths, [], False, 3))
+
+    def test_clearance_parallel_subsets_keep_unequal_tail_in_order(self):
+        from clearance import distances
+        from unittest.mock import patch
+        states = b"".join(struct.pack("<9dI", *([0.]*9), i) for i in range(1601))
+
+        def kernel(command, input, stdout, check):
+            ident, fields, count = struct.unpack_from("<III", input)
+            self.assertEqual((ident, fields), (0x52323743, 1))
+            self.assertEqual(input[36:40], b"mesh")
+            sequence = [p[-1] for p in struct.iter_unpack("<9dI", input[40:])]
+            self.assertEqual(len(sequence), count)
+            return Namespace(stdout=np.repeat(sequence, 9).astype("<f8").tobytes())
+
+        with patch("clearance.subprocess.run", side_effect=kernel) as runner, \
+                patch("clearance.os.cpu_count", return_value=4):
+            args = "kernel", ["wall"], (0., 0., 0.), b"mesh", states
+            np.testing.assert_array_equal(distances(*args, 3), distances(*args, 1))
+            self.assertEqual(runner.call_count, 4)
+            runner.side_effect = None
+            runner.return_value = Namespace(stdout=b"")
+            with self.assertRaises(ValueError):
+                distances(*args, 3)
+
+
+class OnboardTraces(unittest.TestCase):
+    def test_handoff_requires_fresh_distinct_trusted_scans_in_the_same_interval(self):
+        def ready(samples):
+            return field_trace.ready_for_goal(samples, 4.34, waiting_since=4.)
+        first = dict(t=4.18, scan=4.10, trusted=True)
+        second = dict(t=4.28, scan=4.20, trusted=True)
+        self.assertFalse(ready([]))
+        self.assertTrue(ready([first, second]))
+        self.assertFalse(ready([first, dict(second, scan=4.10)]))
+        self.assertFalse(ready([first, dict(first, trusted=False), second]))
+        self.assertFalse(ready([first, dict(second, trusted=False)]))
+        self.assertFalse(ready([dict(first, scan=3.99), second]))
+        self.assertFalse(ready([dict(first, t=4.1), second]))
+        self.assertFalse(field_trace.ready_for_goal([second], 4.45))
+        self.assertTrue(field_trace.ready_for_goal([second], 4.29))
+
+    def test_recorded_interruption_keeps_unscored_and_refused_distinct(self):
+        from retrack import gap_summary
+        first = dict(t=14., gap_fix=2., reviewed=18, gap_exposure=True,
+                     continuity_searches=1, inclined_checks=True, trusted=False, reason="VERIFY_GAP")
+        with self.assertRaises(ValueError):
+            gap_summary([])
+        with self.assertRaises(ValueError):
+            gap_summary([dict(first, gap_exposure=False)])
+        refused = gap_summary([first])
+        self.assertIsNone(refused["trusted_delay_s"])
+        self.assertEqual(refused["scored"], 0)
+        self.assertEqual(refused["fresh_frames"], 1)
+        self.assertEqual(refused["observed_s"], 0.)
+        with self.assertRaises(ValueError):
+            gap_summary([first, first])
+        with self.assertRaises(ValueError):
+            gap_summary([first, dict(first, t=14.1, gap_fix=3.)])
+        back = dict(first, t=14.3, trusted=True, pose=[0., 0., 0., 0.], reason="TRACKING",
+                    continuity_searches=2, gap_exposure=False)
+        scored = dict(back, t=14.4, error_m=.015, yaw_error_deg=-5.1)
+        out = gap_summary([first, back, scored])
+        self.assertAlmostEqual(out["observed_s"], .4)
+        self.assertEqual(out["fresh_frames"], 3)
+        self.assertAlmostEqual(out["trusted_delay_s"], .3)
+        self.assertIsNone(out["recovered_m"])
+        self.assertEqual(out["scored"], 1)
+        self.assertEqual(out["incorrect"], 1)
+        self.assertEqual(out["continuity_searches"], 2)
+        self.assertTrue(out["inclined_checks"])
+
+    def test_replay_markers_are_sensor_boundaries_not_the_first_boot(self):
+        from retrack import restart_markers, restart_summary
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"sensors.bin"
+            def scan(tag, stamp):
+                return tag + struct.pack("<ddfff", stamp, 1, 1., 2., 3.)
+            data = (b"RM27IN01" + scan(b"a", .5) + scan(b"s", .6) + b"j"+bytes(40) +
+                    scan(b"s", .7)+b"i"+bytes(56)+scan(b"a", .8)+scan(b"a", .9) +
+                    scan(b"s", 1.)+scan(b"a", 1.1))
+            path.write_bytes(data)
+            self.assertEqual(restart_markers(path), [.7, 1.])
+            for broken in (data[:-1], data+b"!", data+b"i", data+scan(b"a", 1.),
+                           b"RM27IN01"+scan(b"a", .5), b"RM27TM01"):
+                path.write_bytes(broken)
+                with self.assertRaises(ValueError):
+                    restart_markers(path)
+        held = dict(restarts=1, t=.8, trusted=False, reason="VERIFY_STATION",
+                    request_view=False, anchored_fixes=0)
+        fixed = dict(held, t=.9, trusted=True, reason="TRACKING", pose=[0.]*4, anchored_fixes=1)
+        tail = dict(held, t=1.1, restarts=2, reason="AMBIGUOUS", request_view=True, anchored_fixes=1)
+        first, second = restart_summary([held, fixed, tail], [.7, 1.])
+        self.assertIsNone(first["xy_m"])
+        self.assertAlmostEqual(first["first_trusted_s"], .2)
+        self.assertTrue(first["anchored"])
+        self.assertTrue(second["requested_view"])
+        self.assertIsNone(second["first_trusted_s"])
+
+    def test_onboard_windows_and_warning_counts_match_separate_cohorts(self):
+        data = json.loads(field_trace.SOURCE.read_text())
+        self.assertEqual(data["sessions"], {"navigation": 13, "mapping": 6})
+        self.assertEqual(sum(r["warnings"] for r in data["after_10s"].values()
+                             if r["kind"] == "navigation"), 69)
+        self.assertEqual(data["tracking"]["lidar"]["windows"], 132)
+        self.assertEqual(data["tracking"]["imu"]["windows"], 132)
+        self.assertAlmostEqual(data["tracking"]["lidar"]["mean_ms"], 103.109273)
+        self.assertEqual(data["tracking"]["median_points"], 1426)
+        self.assertEqual(data["tracking"]["above_960"], 138)
+        self.assertEqual(len(data["tracking"]["alerts"]), 2)
+
+    def test_normal_and_tracking_have_no_severe_or_permanent_thinning(self):
+        for mode in ("normal", "tracking"):
+            plan = field_trace.schedule(mode)
+            self.assertEqual(plan["lidar_slots"], [])
+            self.assertGreater(plan["first_slot"], plan["last_slot"])
+            self.assertEqual([round((b-a)*1000) for a, b, _ in plan["imu_gaps"]],
+                             [30, 35] if mode == "tracking" else [])
+            self.assertGreaterEqual(plan["lidar_age_s"], .1)
+            self.assertLess(plan["lidar_age_s"], .105)
+        with self.assertRaises(ValueError):
+            field_trace.schedule("driver")
+
+    def test_bursts_are_ordered_reproducible_and_fit_paired_windows(self):
+        for mode, count, peak, sizes in (("blocked", 60, 955, [2, 4]), ("moving", 60, 955, [2, 4]),
+                                         ("handoff", 60, 955, [2, 4]),
+                                         ("mapping", 39, 465, [5])):
+            plan = field_trace.schedule(mode)
+            self.assertEqual(plan, field_trace.schedule(mode))
+            gaps = plan["imu_gaps"]
+            self.assertEqual(len(gaps), count)
+            self.assertEqual(max(round((b-a)*1000) for a, b, _ in gaps), peak)
+            self.assertTrue(all(a[1] <= b[0] and a[2] < b[2] for a, b in zip(gaps, gaps[1:])))
+            self.assertTrue(all(a < b <= t for a, b, t in gaps))
+            imu = [(z, b+.0023, 0) for _, b, z in gaps]
+            laser = [(x+age, x, 1) for slot, age in plan["lidar_slots"]
+                     for x in [slot*.1+plan["after_snapshot_s"]]]
+            self.assertTrue(all(a[0] < b[0] and a[1] < b[1] for a, b in zip(laser, laser[1:])))
+            windows = field_trace.paired_windows(imu, laser, plan["windows"])
+            self.assertEqual([w["lidar"]["count"] for w in windows], sizes)
+            self.assertEqual([w["imu"]["count"] for w in windows], sizes)
+            self.assertTrue(all(w["matched"] for w in windows), windows)
+            for extra in (.017, .100):
+                bad = [(t, s-extra, n) for t, s, n in laser]
+                self.assertFalse(any(w["matched"] for w in
+                                     field_trace.paired_windows(imu, bad, plan["windows"])))
+            self.assertFalse(any(w["matched"] for w in
+                                 field_trace.paired_windows([], laser, plan["windows"])))
+
+    def test_offset_is_absolute_and_preserves_every_programmed_interval(self):
+        for mode, offset in (("moving", 16), ("mapping", -10)):
+            ref = field_trace.schedule(mode)
+            shifted = field_trace.schedule(mode, offset_s=offset)
+            for a, b in zip(ref["imu_gaps"], shifted["imu_gaps"], strict=True):
+                for t, u in zip(a, b):
+                    self.assertAlmostEqual(u-t, offset)
+            self.assertEqual(shifted["lidar_slots"],
+                             [[k+10*offset, age] for k, age in ref["lidar_slots"]])
+            self.assertEqual(json.loads(json.dumps(shifted)), shifted)
+        for mode, offset in (("blocked", 5), ("normal", 8), ("moving", -60), ("mapping", .5)):
+            with self.assertRaises(ValueError):
+                field_trace.schedule(mode, offset_s=offset)
+
+    def test_receiver_uses_header_and_only_whole_active_windows(self):
+        control = [(i/50., 0, 9 if i < 565 else 2) for i in range(501, 601)]
+        lidar = [(t, t-.103, 1426) for t in (i/10. for i in range(101, 121))]
+        imu = [(t, t-.001, 0) for t in (i/200. for i in range(2001, 2401))]
+        result = field_trace.baseline(imu, lidar, control, [])
+        self.assertEqual(result["windows"], 1)
+        self.assertEqual(result["imu"]["hz"], 200.)
+        self.assertEqual(result["lidar"]["hz"], 10.)
+        self.assertAlmostEqual(result["lidar"]["mean_ms"], 103.)
+        self.assertEqual(result["median_points"], 1426)
+        self.assertFalse(field_trace.baseline(imu, lidar, control, [[10.5, 10.6, 10.625]]))
+
+    def test_incomplete_arrival_records_are_not_valid_evidence(self):
+        record = field_trace.PACKET.pack(100, 10, 1, 1426)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"arrivals.bin"
+            for data in (b"", b"RM27ARR1"+record[:-1], b"RM27ARR1"+record+
+                         field_trace.PACKET.pack(90, 11, 1, 1426)):
+                path.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    field_trace.read_packets(path)
+
+    def test_brake_audit_requires_observed_quiet_and_an_accurate_fresh_fix(self):
+        plan = dict(mode="moving", imu_gaps=[[2., 2.93, 3.]])
+        control = [(1.9, 0, 15), *((i/50., 0, 10) for i in range(103, 165)), (3.3, 0, 15)]
+        status = [dict(t=2.06, imu=1.999, phase="DRIVE", trusted=False),
+                  dict(t=3.30, imu=3.295, joint_stamp=3.29, phase="DRIVE", trusted=True,
+                       pose=[.5, 0., 0., -3.14])]
+        rows = ["t,kind,x,y,speed,wz,yaw"]
+        for i in range(90, 200):
+            x = min(.5, max(0., (i-100)/25.))
+            speed = 2. if i < 113 else 0.
+            rows.append(f"{i/50.},pose,{x},0,{speed},0,3.14")
+            rows.append(f"{i/50.+.016},cmd,0,0,{int(i < 103 or i >= 165)},0,")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"field_motion.csv"
+            def audit(samples=control, laser=3.15, data=rows):
+                path.write_text("\n".join(data)+"\n")
+                return field_trace.effects(path.parent, plan, samples, [(2., 1.99, 0)],
+                                           [(laser, laser-.103, 1300)], status, {})
+            check = audit()
+            self.assertTrue(check["ok"], check)
+            self.assertLess(check["recovery_yaw_deg"], 1.)
+            self.assertFalse(audit(laser=3.32)["ok"])
+            self.assertFalse(audit(control[:3]+[(2.10, 0, 15)]+control[4:])["ok"])
+            self.assertFalse(audit(data=[r for r in rows if ",cmd," not in r or
+                                         not 2.4 < float(r.split(",")[0]) < 2.8])["ok"])
+            self.assertFalse(audit(data=rows+["3.29,cmd,1,0,1,0,"])["ok"])
+            with_drive = rows[0:1]+sorted(rows[1:]+["3.29,cmd,1,0,1,0,"],
+                                         key=lambda v: float(v.split(",")[0]))
+            self.assertEqual(audit(data=with_drive)["after_stop_commands"], 1)
+            self.assertFalse(audit(data=with_drive)["ok"])
+            status[-1]["pose"][0] = .7
+            self.assertFalse(audit()["ok"])
+            status[-1]["pose"] = [.5, 0., 0., 0.]
+            self.assertFalse(audit()["ok"])
+
+
+class RollingSensorAudit(unittest.TestCase):
+    def test_relay_shutdown_defers_context_destruction_and_exposes_callback_errors(self):
+        import signal
+        from unittest.mock import Mock, patch
+        import dropout
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            node = Mock()
+            previous = signal.getsignal(sig)
+            with patch.object(dropout, "rclpy") as ros:
+                def receive(node, timeout_sec):
+                    signal.getsignal(sig)(sig, None)
+                    node.destroy_node.assert_not_called()
+                    ros.try_shutdown.assert_not_called()
+
+                ros.spin_once.side_effect = receive
+                ros.ok.side_effect = [True, False]
+                dropout.spin_relay(node)
+                self.assertIs(signal.getsignal(sig), previous)
+                node.destroy_node.assert_called_once()
+                ros.try_shutdown.assert_called_once()
+                ros.ok.assert_called_once()
+        with patch.object(dropout, "rclpy") as ros:
+            ros.spin_once.side_effect = RuntimeError("relay read failed")
+            with self.assertRaisesRegex(RuntimeError, "relay read failed"):
+                dropout.spin_relay(Mock())
+            ros.try_shutdown.assert_called_once()
+
+    def test_command_latency_requires_forwarded_motion_on_an_isolated_link(self):
+        trial = dict(drive_delay_ms=20, drive_estimate_ms=17,
+                     drive_subscriptions=["/clock", "/transfer/drive"],
+                     drive_model=dict(delay_ms=20, moving=12, expired=0, mean_delay_ms=20.2))
+        self.assertTrue(sensor_diagnostics(trial, [])["drive_verified"])
+        for patch in (dict(moving=0), dict(mean_delay_ms=18), dict(expired=1), dict(delay_ms=21)):
+            bad = dict(trial, drive_model={**trial["drive_model"], **patch})
+            self.assertFalse(sensor_diagnostics(bad, [])["drive_verified"])
+        event = dict(t=4.5, reason="stale", age_ms=70., queued=1, linear_mps=0., angular_radps=0.)
+        bad = dict(trial, drive_model=dict(trial["drive_model"], expired=1, events=[event],
+                                           dropped_motion=0, dropped_stop=1))
+        record = sensor_diagnostics(bad, [])
+        self.assertFalse(record["drive_verified"])
+        self.assertEqual(record["drive_expiry_reason"], "stale")
+        self.assertEqual(record["drive_first_expiry_s"], 4.5)
+        self.assertEqual(record["drive_dropped_stop"], 1)
+        self.assertEqual(record["drive_dropped_motion"], 0)
+        trial["drive_subscriptions"].append("/tf")
+        self.assertFalse(sensor_diagnostics(trial, [])["drive_verified"])
+
+    def test_dock_age_counts_translation_and_uses_the_watched_track(self):
+        row = dict(t=7., phase="DOCK", beside_track=5, cmd=[.13,0.,0.], spinning=True,
+                   joint_rates=[1.45,0.], tracks=[[3,0.,0.,0.,0.,.3,6.99], [5,0.,0.,0.,0.,.5,6.87]])
+        sample = sensor_diagnostics({}, [row, dict(row, t=7.5, phase="WAIT"),
+            dict(row, t=7.6, phase="SETTLE", cmd=[0.,0.,1.2]),
+            dict(row, t=7.8, tracks=row["tracks"][:1], joint_rates=[0.,0.])])
+        self.assertEqual(sample["dock_samples"], 3)
+        self.assertEqual(sample["dock_sweeping"], 2)
+        self.assertEqual(sample["dock_motion"], 2)
+        self.assertEqual(sample["dock_unobserved"], 1)
+        self.assertAlmostEqual(sample["dock_max_age_s"], .13)
+
+    def test_same_inputs_and_untracked_windows_are_required_in_ablation(self):
+        rows = [dict(t=1., input_count=400, error_m=.01), dict(t=2., input_count=200, error_m=.03)]
+        other = [dict(rows[0], error_m=.2), dict(t=2., input_count=200)]
+        score = paired(rows, other)
+        self.assertEqual((score["common_tracked"], score["full_only"], score["other_only"]), (1, 1, 0))
+        self.assertEqual(score["full_rmse_m"], .01)
+        self.assertEqual(score["other_rmse_m"], .2)
+        for bad in [other[:-1], [other[0], dict(other[1], t=2.001)],
+                    [other[0], dict(other[1], input_count=199)]]:
+            with self.assertRaises(ValueError):
+                paired(rows, bad)
+
+    def test_model_is_distinct_from_observer_and_negative_control(self):
+        inputs = ["/clock", "/livox/imu", "/velodyne_points", "/joint_states"]
+        navigation = ["/clock", "/transfer/points", "/transfer/joints", "/transfer/imu", "/sim/gimbal/state"]
+        profile = dict(sensor_profile="field", sensor_seed=16, flatten_time=False,
+                       sensor_model=dict(profile="field", seed=16, published=14, flatten_time=False),
+                       sensor_subscriptions=inputs, subscriptions=navigation)
+        sample = dict(snapshots=0, deskewed=12)
+        self.assertTrue(sensor_diagnostics(profile, [sample])["sensor_verified"])
+        self.assertFalse(sensor_diagnostics(profile, [dict(sample, snapshots=1)])["sensor_verified"])
+        for extra in [dict(sensor_seed=15), dict(flatten_time=True),
+                      dict(subscriptions=navigation+["/tf"]),
+                      dict(sensor_subscriptions=inputs+["/ground_truth/odometry"])]:
+            self.assertFalse(sensor_diagnostics({**profile, **extra}, [sample])["sensor_verified"])
+        fault = dict(profile, drop=["timing", "DRIVE", ".7"],
+                     subscriptions=navigation[:1]+navigation[2:]+[channels("timing")["lidar"][1]],
+                     relay_subscriptions=["/clock", "/sentry/status", "/transfer/points"])
+        self.assertTrue(sensor_diagnostics(fault, [sample])["sensor_verified"])
+        fault["relay_subscriptions"].append("/odometry")
+        self.assertFalse(sensor_diagnostics(fault, [sample])["sensor_verified"])
+
+    def test_timed_journal_is_framed_before_encoder_audit(self):
+        with tempfile.TemporaryDirectory() as work:
+            file = Path(work)/"sensor.bin"
+            sample = (.1, .2, .3, .4, .5)
+            data = b"RM27TM01r"+struct.pack("<3d", 10., 2., .1)+bytes(32)+b"j"+struct.pack("<5d", *sample)
+            file.write_bytes(data)
+            self.assertEqual(list(encoder_samples(file)), [sample])
+            for bad in (data[:-1], data[:40], b"RM27IN01"+data[8:],
+                        b"RM27TM01r"+struct.pack("<3d", 10., 2., .3)+data[33:]):
+                file.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    list(encoder_samples(file))
 
 
 class HeightProfile(unittest.TestCase):
@@ -74,6 +506,30 @@ class HeightProfile(unittest.TestCase):
 
 
 class PairedRouteProfiles(unittest.TestCase):
+    def test_review_only_uses_a_matching_manifest_name(self):
+        from review import recorded_names
+        with tempfile.TemporaryDirectory() as root:
+            f = Path(root)/"results.csv"
+            self.assertEqual(recorded_names(f), {})
+            f.write_text("test,run,source_sha256\nold,one/01,abcd\nunverified,new/01,\n")
+            names = recorded_names(f)
+            self.assertEqual(names["one/01", "abcd"], "old")
+            self.assertNotIn(("one/01", "def0"), names)
+            self.assertNotIn(("new/01", ""), names)
+
+    def test_older_profiles_assume_zero_extra_drive_delay(self):
+        import hashlib
+        from compare_profiles import read
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            meta = dict(requests=0, sets=0, queries_sha256=hashlib.sha256(b"").hexdigest())
+            (folder / "profiles.csv").write_text("pair\n")
+            for delay in (None, 15):
+                if delay is not None:
+                    meta["drive_estimate_ms"] = delay
+                (folder / "profiles.json").write_text(json.dumps(meta))
+                self.assertEqual(read(folder)[0]["drive_estimate_ms"], delay or 0)
+
     def test_failed_routes_are_not_counted_as_zero_excess(self):
         from route_profiles import compare, summarize
         flat = dict(error="", length_m=5., eta_s=7., ms=.1, calls=2, gates=[5],
@@ -141,6 +597,18 @@ class PairedRouteProfiles(unittest.TestCase):
 
 
 class OfflineReview(unittest.TestCase):
+    def test_transfer_evidence_keeps_zero_values_and_marks_missing_measurements(self):
+        from review import render, pack, RUN_FIELDS
+        row = dict(sensor_profile="driver", sensor_seed=0, sensor_verified=True,
+                   deskew_p95_ms=.42, scene_stops=0, drive_verified=False,
+                   drive_mean_ms=16.5, relocalization_events=3, relocalization_verified=True,
+                   relocalization_max_cmd_mps=0., brake_settled_s=None, model_skipped=0,
+                   actor_path_m="1.118 0.000", actor_sensor_wait_s=0., max_linear_cmd_mps=0.)
+        page = render({"runs": [pack(row, RUN_FIELDS)], "maps": {}})
+        payload = page.split('id="data">')[1].split('</script>')[0]
+        self.assertEqual(json.loads(payload)["runs"][0],
+                         {k: v for k, v in row.items() if v is not None})
+
     def test_thinning_keeps_first_last_and_gaps(self):
         from review import polylines
         from tempfile import TemporaryDirectory
@@ -214,6 +682,28 @@ class ControllerTiming(unittest.TestCase):
 
 
 class VehicleSchedule(unittest.TestCase):
+    def test_shuttle_uses_one_clock_with_stationary_intervals(self):
+        car = shuttle((1., 4.), (2., 3.), 2., .5, (1., 2), (16., 1))
+        self.assertEqual(len(car.segments), 6)
+        for t in (.9, 3.1, 8., 11., 15., 22.):
+            self.assertEqual(car.velocity(t), (0., 0.))
+        for t in (1., 6., 16.):
+            self.assertEqual(car.velocity(t), (.5, -.5))
+            self.assertEqual(car.velocity(t+2.5), (-.5, .5))
+        for second in ((5., 1), (20., 0)):
+            with self.assertRaises(ValueError):
+                shuttle((0., 0.), (0., 1.), 2., .5, (1., 1), second)
+
+    def test_wait_for_fresh_sensor_data_after_spawning(self):
+        self.assertFalse(ready_after_spawn({}, 5., 6.))
+        sample = dict(trusted=True, scan=5.75)
+        self.assertFalse(ready_after_spawn(sample, 5.74, 6.06))
+        self.assertFalse(ready_after_spawn(sample, 5.80, 5.88))
+        self.assertFalse(ready_after_spawn(sample, 5.60, 5.70))
+        self.assertTrue(ready_after_spawn(sample, 5.60, 5.88))
+        sample['trusted'] = False
+        self.assertFalse(ready_after_spawn(sample, 5.60, 5.88))
+
     def test_stop_reverse_and_turn_use_elapsed_time_only(self):
         car = VehicleScript(1., -2., ((.5, 1., .75, 0.), (1.2, 2., -.5, 0.), (2., 3., 0., 1.)))
         for t in (-1., .499, 1., 1.1, 3.):
@@ -299,6 +789,38 @@ class ColdStart(unittest.TestCase):
             (base/"updated").symlink_to(base/"learned-one")
             self.assertEqual(default_prior(False,base),"updated")
             self.assertEqual(default_prior(True,base),"drawing")
+
+    def test_rolling_shadow_tracks_encoder_wrap_and_unsorted_rays(self):
+        clocks = [(2.+.005*i, math.remainder(math.pi-.15+.015*i,2*math.pi)) for i in range(22)]
+        for absolute in (False,True):
+            fields = [Namespace(name=name,offset=i*4,datatype=7,count=1) for i,name in enumerate("xyz")]
+            fields.append(Namespace(name="timestamp" if absolute else "offset_time", count=1,
+                                    datatype=8 if absolute else 6, offset=12))
+            data = bytearray()
+            for ns in (100000000,0,50000000):
+                data += struct.pack("<fff",1.,0.,0.) + (struct.pack("<d",2.e9+ns)
+                                                       if absolute else struct.pack("<I",ns))
+            msg = Namespace(header=Namespace(frame_id="left_mid360",stamp=Namespace(sec=2,nanosec=0)),
+                            data=data,fields=fields,is_bigendian=False,height=1,width=3,
+                            point_step=len(data)//3,is_dense=True)
+            self.assertIsNone(exposure_yaw(msg,clocks[1:]))
+            self.assertIsNone(exposure_yaw(msg,clocks[:6]+clocks[16:]))
+            angles,meta = exposure_yaw(msg,clocks)
+            np.testing.assert_allclose(angles,[math.pi+.15,math.pi-.15,math.pi])
+            self.assertAlmostEqual(meta[0],2.10)
+            self.assertEqual(mask_lidar(msg,angles,10.,180.),(3,1))
+            self.assertTrue(math.isnan(struct.unpack_from("<f",data,2*msg.point_step)[0]))
+
+    def test_shadow_is_identical_after_driver_roll_and_with_unaligned_timestamps(self):
+        # Rotation preserves the chassis azimuth but changes the transmitted axes.
+        fields = [Namespace(name=name,offset=i*4,datatype=7,count=1) for i,name in enumerate("xyz")]
+        for angle in (0.,math.pi/6):
+            y,z = math.cos(angle),math.sin(angle)
+            data = bytearray(struct.pack("<ffffBBd",1.,y,z,0.,16,3,20.e9))
+            msg = Namespace(header=Namespace(frame_id="left_mid360"),data=data,fields=fields,
+                            is_bigendian=False,height=1,width=1,point_step=26,is_dense=True)
+            self.assertEqual(mask_lidar(msg,0.,2.,math.degrees(math.atan(math.sqrt(.75))),angle),(1,1))
+            self.assertEqual(struct.unpack_from("<d",data,18)[0],20.e9)
 
     def test_startup_sector_rotates_with_encoder_and_preserves_scan_layout(self):
         fields = [Namespace(name=name,offset=i*4,datatype=7,count=1) for i,name in enumerate("xyz")]
@@ -463,6 +985,21 @@ class EvaluationChecks(unittest.TestCase):
         self.assertIsNone(match_visits(legs, gates, [first, second, second]))
         self.assertIsNone(match_visits(legs, gates, [first, second, dict(last, end=22.)]))
 
+    def test_abort_before_the_first_sensor_keeps_the_rest_of_the_batch_auditable(self):
+        from evidence import startup_without_samples, sha
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = folder/"sensors.bin"
+            source.write_bytes(b"RM27IN01")
+            m = dict(error="startup failed", legs=[dict(status="NOT_RUN")], journal=sha(source))
+            self.assertTrue(startup_without_samples(folder, m))
+            for fields in (dict(error=None), dict(ready_wall_s=0), dict(journal="-"),
+                           dict(observer_joints="abc"), dict(legs=[dict(status="ABORTED")])):
+                self.assertFalse(startup_without_samples(folder, {**m, **fields}))
+            source.write_bytes(b"RM27IN01x")
+            self.assertFalse(startup_without_samples(folder, {**m, "journal": sha(source)}))
+            self.assertFalse(summarize(dict(evaluation_passed=False), [], [], None, None)["full_verified"])
+
     def test_full_evidence_keeps_gaps_and_contacts_distinct_from_protocol_results(self):
         run = dict(evaluation_passed=True, startup_cmd=0.)
         legs = [dict(name="stop", truth_n=50)]
@@ -477,6 +1014,28 @@ class EvaluationChecks(unittest.TestCase):
         self.assertFalse(check(e=None))
         self.assertFalse(check(dict(mesh, legs=[dict(sample, body=dict(m=0., touch_samples=1))])))
         self.assertTrue(run["evaluation_passed"])
+
+    def test_roof_bias_in_vehicle_axes_does_not_change_the_source_or_other_channels(self):
+        from evaluation.transfer.tolerance import offsets, perturb
+        from evaluation.transfer.roof import STATE
+        from scipy.spatial.transform import Rotation
+        states = np.zeros(2, dtype=STATE)
+        states["xyz"][:] = [1., 2., .3]
+        states["gate"][:] = [1, 32]
+        states["joints"][:] = [.04, -.03]
+        states["quat"][:] = Rotation.from_euler("z", np.pi/2).as_quat()
+        before = states.tobytes()
+        altered = perturb(states, (3, 5, 0, 5, -5))
+        self.assertEqual(before, states.tobytes())
+        np.testing.assert_array_equal(altered["gate"], states["gate"])
+        np.testing.assert_allclose(altered["xyz"][0], (1., 2., .303))
+        np.testing.assert_allclose(altered["joints"][1], (.045, -.035))
+        normal = Rotation.from_quat(altered["quat"][0]).apply([0., 0., 1.])
+        np.testing.assert_allclose(normal, [np.sin(.005), 0., np.cos(.005)], atol=1.e-9)
+        cases = list(offsets())
+        self.assertEqual(len(set(cases)), 24)
+        self.assertEqual(sum(1 for c in cases if c[0] == 3), 16)
+        self.assertTrue(all(sum(abs(a) for a in c[1:]) == (20 if c[0] else 5) for c in cases))
 
     def test_wheel_and_roof_clearances_are_required_at_the_correct_gate(self):
         run = dict(evaluation_passed=True, startup_cmd=0.)
@@ -530,6 +1089,49 @@ class EvaluationChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             sample_goals(grid, origin, res, 19, 0)
 
+    def test_six_gate_coverage_cannot_be_pooled_or_faked(self):
+        import circuit
+        route = circuit.repeat_laps([["a", 0, 0], ["b", 1, 0], ["c", 0, 0]], 2)
+        legs = [dict(name=row[0], passed=True, passages=[]) for row in route]
+        for i in (1, 3):
+            legs[i]["passages"] = [dict(gate=g, received_fold=True, locked_in_motion=True,
+                                        raised=True, through=True) for g in range(6)]
+        trial = dict(course="six_gate", route=route, legs=legs, circuit=circuit.summarize(legs, 2),
+                     sim_exit=0, nav_exit=0)
+        def assess():
+            return checks(trial, [dict(corridor_confirmed=True)] * 12, {leg["name"] for leg in legs})
+        self.assertTrue(assess()["evaluation_passed"])
+        legs[1]["passages"][5]["gate"] = 3
+        self.assertTrue(assess()["route_stopped"])
+        self.assertFalse(assess()["evaluation_passed"])
+        trial["circuit"] = circuit.summarize(legs, 2)
+        self.assertFalse(assess()["circuit_passed"])
+
+    def test_stationary_relocalization_requires_a_record_after_every_goal(self):
+        legs = [dict(name=name, passed=True) for name in ("west", "east")]
+        trial = dict(legs=legs, route=[[], []], sim_exit=0, nav_exit=0)
+        def assess(**changes):
+            return checks(dict(trial, **changes), [], {"west", "east"})
+        self.assertNotIn("relocalization_verified", assess())
+        trial["relocalize"] = True
+        self.assertFalse(assess()["evaluation_passed"])
+        first = dict(after="west", time_s=1.8, attempts=2, max_linear_cmd=0., dt_s=-.008,
+                     xy_m=.02, z_m=.001, yaw_deg=-.16)
+        second = dict(first, after="east", time_s=.5, xy_m=.03, yaw_deg=.12)
+        result = assess(recovery=[first, second])
+        self.assertTrue(result["evaluation_passed"])
+        self.assertEqual(result["relocalization_max_s"], 1.8)
+        self.assertEqual(result["relocalization_max_xy_m"], .03)
+        self.assertEqual(result["relocalization_max_yaw_deg"], .16)
+        for events in (None, [first], [first, first], [second, first], [first, None]):
+            self.assertFalse(assess(recovery=events)["evaluation_passed"])
+        for bad in (dict(max_linear_cmd=.02), dict(attempts=0), dict(dt_s=.10),
+                    dict(xy_m=float("nan")), dict(time_s=-1), dict(z_m=None)):
+            result = assess(recovery=[first, dict(second, **bad)])
+            self.assertTrue(result["route_stopped"])
+            self.assertFalse(result["relocalization_verified"])
+            self.assertFalse(result["evaluation_passed"])
+
     def test_a_stopped_robot_can_still_have_collided(self):
         actor = dict(min_gap_m=.3, coverage=.99, matched=4)
         fleet = dict(vehicles=[actor, dict(actor)])
@@ -538,8 +1140,11 @@ class EvaluationChecks(unittest.TestCase):
         self.assertTrue(checks(trial, [], {"cross"})["evaluation_passed"])
         for code in (None, 1, -15):
             failed = dict(trial, helper_exits={"actor.log": code})
-            self.assertFalse(checks(failed, [], {"cross"})["evaluation_passed"])
+            result = checks(failed, [], {"cross"})
+            self.assertFalse(result["evaluation_passed"])
+            self.assertEqual(result["helper_failures"], f"actor.log={code}")
         trial["helper_exits"] = {"actor.log": 0}
+        self.assertEqual(checks(trial, [], {"cross"})["helper_failures"], "")
         for patch in [dict(min_gap_m=-.01), dict(coverage=.94), dict(matched=0),
                       dict(overlap_samples=1), dict(min_gap_m=float("nan"))]:
             fleet["vehicles"][1] = dict(actor, **patch)
@@ -575,6 +1180,61 @@ class EvaluationChecks(unittest.TestCase):
 
 
 class EncoderHistory(unittest.TestCase):
+    def test_saturated_journal_keeps_failed_trial_without_certifying_it(self):
+        with tempfile.TemporaryDirectory() as work:
+            d = Path(work)
+            path = d/"sensors.bin"
+            with path.open("wb") as stream:
+                stream.write(b"RM27IN01")
+                # Sparse payloads exercise the actual size guard.
+                for i in range(126):
+                    stream.write(b"a"+struct.pack("<2d", i, 66000))
+                    stream.seek(12*66000, 1)
+                stream.write(b"!")
+            (d/"status.jsonl").write_text("")
+            trial = dict(code="fixture", journal=sha(path), real_trace="blocked",
+                         sim_exit=0, error="localization timeout", legs=[dict(status="TIMEOUT")])
+            manifest = d/"trial.json"
+            manifest.write_text(json.dumps(trial))
+            audit = hinge_audit(d)
+            self.assertEqual(audit["encoder_source"], "journal_limit")
+            self.assertEqual(audit["samples"], 0)
+            self.assertFalse(audit["passages"])
+            report = summarize(dict(evaluation_passed=False), trial["legs"], [], None, audit)
+            self.assertFalse(report["encoder_passed"])
+            self.assertFalse(report["full_verified"])
+            for extra in (dict(error=None), dict(real_trace=None), dict(journal="invalid")):
+                manifest.write_text(json.dumps({**trial, **extra}))
+                with self.assertRaises(ValueError):
+                    hinge_audit(d)
+            path.write_bytes(b"RM27IN01!")
+            manifest.write_text(json.dumps({**trial, "journal":sha(path)}))
+            with self.assertRaises(ValueError):
+                hinge_audit(d)
+
+    def test_native_capture_decimates_only_for_cad_and_rejects_partial_tail(self):
+        from encoder_log import EncoderReader, HEADER, ROW, compare_recorders
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"observer.native"
+            series = [ROW.pack(1.+i*.001, .123, .5, -.12, 3.) for i in range(10)]
+            native = HEADER+b"".join(series)
+            path.write_bytes(native[:-3])
+            reader, joints = EncoderReader(path), []
+            reader.read_into(joints)
+            self.assertEqual(joints, [(t, .123, .5) for t in (1., 1.004, 1.008)])
+            with self.assertRaises(ValueError):
+                reader.read_into(joints, final=True)
+            path.write_bytes(native)
+            reader.read_into(joints, final=True)
+            self.assertEqual(len(joints), 3)
+            self.assertEqual(reader.last, 1.+9*.001)
+            audit = compare_recorders(path, HEADER + b"".join(series[2:-2]))
+            self.assertEqual([audit[k] for k in ("native", "original", "common", "unequal")], [6, 6, 6, 0])
+            self.assertEqual(compare_recorders(path, native[:-8]+bytes(8))["unequal"], 1)
+            path.write_bytes(native + series[0])
+            with self.assertRaises(ValueError):
+                reader.read_into(joints)
+
     def test_upright_transit_covers_the_entire_hold_and_ends_at_replanning(self):
         rows = [dict(phase=p,t=i*.10) for i,p in enumerate(("ORIENT","NARROW","NARROW","PLAN"))]
         first, = upright_windows(rows)
@@ -662,6 +1322,26 @@ class EncoderHistory(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     observed_joints(p, sha(p))
 
+    def test_closed_failure_before_first_command_stays_in_batch_but_never_passes(self):
+        with tempfile.TemporaryDirectory() as work:
+            d = Path(work)
+            path = d/"observer_joints.bin"
+            path.write_bytes(b"RM27ENC1")
+            (d/"status.jsonl").write_text("")
+            trial = dict(cad=True,encoder_only=True,code="fixture",observer_joints=sha(path),
+                         error="renderer failed",sim_exit=1,legs=[dict(status="NOT_RUN")])
+            (d/"trial.json").write_text(json.dumps(trial))
+            audit = hinge_audit(d)
+            self.assertEqual(audit["samples"],0)
+            report = summarize(dict(evaluation_passed=False),trial["legs"],[],None,audit)
+            self.assertFalse(report["encoder_passed"])
+            self.assertFalse(report["full_verified"])
+            for extra in (dict(error=None),dict(legs=[dict(status="ABORTED",start=1)]),
+                          dict(observer_joints="invalid")):
+                (d/"trial.json").write_text(json.dumps({**trial,**extra}))
+                with self.assertRaises(ValueError):
+                    hinge_audit(d)
+
     def test_compact_observer_does_not_hide_a_missing_journal(self):
         with tempfile.TemporaryDirectory() as work:
             d = Path(work)
@@ -690,13 +1370,26 @@ class EncoderHistory(unittest.TestCase):
             good = b"RM27IN01i" + bytes(56) + scan + joint
             path.write_bytes(good)
             self.assertEqual(list(encoder_samples(path)), [(1, 2, 3, 4, 5)])
-            for suffix in [b"j", b"a", b"i", scan[:-1], b"x", b"s" + struct.pack("<2d",1,-1)]:
+            for suffix in [b"j", b"a", b"i", scan[:-1], b"x", b"!", b"!i", b"s" + struct.pack("<2d",1,-1)]:
                 path.write_bytes(good + suffix)
                 with self.assertRaises(ValueError):
                     list(encoder_samples(path))
 
 
 class TransportScoring(unittest.TestCase):
+    def test_old_cloud_does_not_count_as_fresh_after_transport_stall(self):
+        self.assertEqual(channels("late"),channels("lidar"))
+        rec = dict(stream="late",phase="DRIVE",start=1.,first_missed=1.07,
+                   count=6,late_sent=1.58,resumed=1.68,before=1)
+        rows = [dict(t=t,trusted=t>=1.69,cloud_stale=n,cmd=[0.,0.,0.])
+                for t,n in [(1.27,1),(1.55,1),(1.61,2),(1.70,2)]]
+        commands = [(1.40,0.,0.,0.)]
+        self.assertTrue(grade(rec,rows,commands)["ok"])
+        self.assertFalse(grade(dict(rec,late_sent=1.30),rows,commands)["ok"])
+        self.assertFalse(grade(dict(rec,before=2),rows,commands)["ok"])
+        rows[2]["trusted"] = True
+        self.assertFalse(grade(rec,rows,commands)["ok"])
+
     def test_gap_requires_interruption_evidence_and_an_upright_hold(self):
         trial = dict(route=[["bay",0.,0.]], legs=[dict(name="bay",passed=True)],
                      sim_exit=0, nav_exit=0, cancel_in_gap=True)
@@ -803,6 +1496,34 @@ class PlanarEnvelope(unittest.TestCase):
 
 
 class MeshScoring(unittest.TestCase):
+    def test_roof_study_uses_world_z_and_does_not_edit_sampled_motion(self):
+        from clearance import distances
+        from evaluation.transfer.roof import roof_distances
+        geometries = bytearray()
+
+        def add(vertices, roof=0):
+            geometries.extend(struct.pack("<III", len(vertices)//3, roof, 0))
+            geometries.extend(vertices.astype("<f8").tobytes())
+
+        add(box([1., 1., .04]) + [0., 0., .22], 1)
+        for _ in range(9):
+            add(box([.10, .10, .10]))
+        scene = (["roof"], np.zeros(3), geometries, None)
+        pitch = .25
+        height = .20-.006-.05*(math.cos(pitch)+math.sin(pitch))
+        record = bytearray(struct.pack("<9dI", 0., 0., height, 0., math.sin(pitch/2),
+                                       0., math.cos(pitch/2), 0., 0., 1))
+        original = bytes(record)
+        gaps = roof_distances(scene, record, ROOT/".work/clearance", (0, 5, 7))
+        np.testing.assert_array_equal(
+            gaps[0], distances(ROOT/".work/clearance", *scene[:3], record, 1)[:, 1, :])
+        np.testing.assert_allclose(gaps[:, 0, 0], [.006, .001, 0.], atol=1.e-8)
+        self.assertEqual(record, original)
+        for flag in (0, UPRIGHT):
+            struct.pack_into("<I", record, 72, flag)
+            with self.assertRaises(ValueError):
+                roof_distances(scene, record, ROOT/".work/clearance")
+
     def test_outer_boundaries_are_separate_world_models(self):
         models = "".join(
             f"<model name='boundary_{name}'><static>1</static><link>"

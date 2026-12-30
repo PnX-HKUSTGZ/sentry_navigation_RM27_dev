@@ -18,7 +18,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data
 
-from challenge import VehicleScript
+from challenge import VehicleScript, shuttle
 
 SCENARIOS = {
     "parked": (-9.7, 3.2, 0., 0., 0.),
@@ -49,13 +49,37 @@ ENTRANCE_TESTS = {
     "queue": (-2.55, 7.60, 0., 0., 0.),
     "in_lane": (-1.37, 7.60, 0., 0., 0.),
     "joining": (-2.70, 6.55, 0., .42, 2.45, 3.2),
+    # A second entrance approach can conflict with the sentry after
+    # its initial look. Move back through the same space without
+    # consulting its pose, plan, phase, or commands.
+    "leave_queue": VehicleScript(-2.72, 7.54, ((3.15, 5.20, 0., -.58),)),
+    "swing_back": VehicleScript(-2.75, 6.40, (
+        (1.42, 3.04, 0., .69), (4.32, 6.02, 0., -.66))),
+    "late_merge": VehicleScript(-2.73, 6.45, (
+        (2.64, 4.16, 0., .73), (6.30, 8.18, 0., -.61))),
 }
 SCENARIOS.update(ENTRANCE_TESTS)
 # Extended runs use one clock across multiple goals. Motions and spawn
 # locations are fixed before launch, independent of the navigation estimate.
 # The stationary vehicle changes location between training and competition.
-COURSE_ACTORS = {"patrol": "survey", "patrol_all": "survey_all", "rematch": "field"}
+COURSE_ACTORS = {"patrol": "survey", "patrol_all": "survey_all", "rematch": "field",
+                 "field_traffic": "six_gate",
+                 "adjacent": "side_stop", "occupied": "side_stop", "pull_out": "side_stop"}
 SCENARIOS.update({
+    # Five independent vehicle bodies in open areas of the adapted maps.
+    # One dispatch clock, even if arrival at a junction is early or late.
+    "field_traffic": [
+        shuttle((-9.70, 2.33), (-9.70, 3.70), 1.60, .70, (.10, 1)),
+        shuttle((9.15, 3.18), (9.15, 4.59), 1.95, .50, (27., 5)),
+        shuttle((4.22, -2.74), (5.81, -.42), 3.20, .60, (34., 3), (108., 3)),
+        shuttle((-4.61, 5.62), (-3.40, 5.62), 1.80, .80, (65., 4)),
+        shuttle((-7.80, -.64), (-5.25, -.64), 3., .60, (69., 4)),
+    ],
+    # Fixed placements separate variation in the actor's final odometry
+    # from the near-goal decision. Occupied is a negative control.
+    "adjacent": [(-9.70, 2.39, 0., 0., 0.)],
+    "occupied": [(-9.86, 2.72, 0., 0., 0.)],
+    "pull_out": VehicleScript(-9.70, 2.39, ((2.35, 5.55, 0., .56),)),
     "patrol": [
         (-9.55, 2.35, 0., .57, 2.40, 1.),
         (-10.27, .60, .54, 0., 2.30, 2.75),
@@ -68,6 +92,75 @@ SCENARIOS.update({
     ],
 })
 SCENARIOS["patrol_all"] = SCENARIOS["patrol"]
+# Exercise the same lateral crossing on both sides of a direction
+# change. These clocks are fixed before launch, including the run-in
+# from the normal spawn point to centre_west.
+FIELD_ONLY = {"field_traffic"}
+# Keep a moving object in view beyond the exit. These are separate
+# fixtures for the existing two-direction ramp courses.
+FIELD_ONLY.update(("field_south_guard", "field_north_guard"))
+COURSE_ACTORS.update(field_south_guard="ramp_south", field_north_guard="ramp_north")
+SCENARIOS["field_south_guard"] = shuttle((-5.25, -.64), (-7.80, -.64), 3., .60,
+                                          (18., 1), (38., 1))
+SCENARIOS["field_north_guard"] = shuttle((9.15, 3.18), (9.15, 4.59), 1.95, .50, (8., 10))
+# Reuse the first car and destination of the full circuit. Vary the
+# standstill at its turning point independently of both vehicles' poses.
+for delay_ms in (250, 450, 700, 950, 1250, 1550):
+    scenario = f"field_opening_{delay_ms}"
+    FIELD_ONLY.add(scenario)
+    COURSE_ACTORS[scenario] = "opening_turn"
+    SCENARIOS[scenario] = shuttle((-9.70, 2.33), (-9.70, 3.70), 1.60, delay_ms/1000., (.10, 1))
+# Isolate the oblique shuttle during the first four goals of the loop.
+# Vary its start on the fixed dispatch clock, without any pose feedback.
+for start_ms in (28500, 29100, 29700, 30300, 30900, 31500, 32800, 33400, 34000, 34600, 35200):
+    scenario = f"field_diagonal_{start_ms}"
+    FIELD_ONLY.add(scenario)
+    COURSE_ACTORS[scenario] = "east_return"
+    SCENARIOS[scenario] = shuttle((4.22, -2.74), (5.81, -.42), 3.20, .60,
+                                  (start_ms/1000., 3))
+for start_ms in (5000, 6000, 7000, 8000, 9000, 10000):
+    scenario = f"field_west_{start_ms}"
+    FIELD_ONLY.add(scenario)
+    COURSE_ACTORS[scenario] = "west_return"
+    SCENARIOS[scenario] = shuttle((-7.80, -.64), (-5.25, -.64), 3., .60, (start_ms/1000., 2))
+for scenario, start in (("field_turn_early", 11.), ("field_turn", 14.), ("field_turn_late", 17.)):
+    FIELD_ONLY.add(scenario)
+    COURSE_ACTORS[scenario] = "north_return"
+    SCENARIOS[scenario] = shuttle((-4.61, 5.62), (-3.40, 5.62), 1.80, .80, (start, 4))
+# A full-width interruption around the end of the leg. Trigger off
+# the action clock, never off the location of the vehicle under test.
+for start in (19, 21, 23):
+    scenario = f"field_turn_extended_{start}"
+    FIELD_ONLY.add(scenario)
+    COURSE_ACTORS[scenario] = "north_return"
+    SCENARIOS[scenario] = shuttle((-4.61, 5.62), (-3.40, 5.62), 1.80, .80, (start, 4))
+# Longer end stops challenge the distinction between temporary rest
+# and a parked vehicle. Schedule the second return at 29.5 s in each
+# scenario. The last departure is still independent of the sentry.
+for pause_ms in (1150, 1500, 1900):
+    scenario = f"field_turn_pause_{pause_ms}"
+    FIELD_ONLY.add(scenario)
+    COURSE_ACTORS[scenario] = "north_return"
+    pause = pause_ms/1000.
+    SCENARIOS[scenario] = shuttle((-4.61, 5.62), (-3.40, 5.62), 1.80, pause,
+                                  (29.5-7.20-3*pause, 3))
+# Round-trip to the same parking bay, changing only the time at
+# which the neighbour pulls out. The clock never uses the ego pose.
+# Continue beyond the original 8.9 s sweep to check whether a controller
+# has only shifted the vulnerable handoff to the next observation cycle.
+for start_ms in (5500, 5900, 6200, 6500, 6800, 7100, 7400, 7700, 8000, 8300, 8600, 8900,
+                 9200, 9500, 9800, 10100, 10400, 10700, 11000, 11300, 11600):
+    scenario = f"field_pull_{start_ms}"
+    start = start_ms/1000.
+    FIELD_ONLY.add(scenario)
+    COURSE_ACTORS[scenario] = "side_stop"
+    SCENARIOS[scenario] = VehicleScript(-9.70, 2.39, ((start, start+3.20, 0., .56),))
+# Move the same neighbour before, during and after the usual braking
+# approach. No trigger follows the live pose or waits for a successful stop.
+for scenario, start in (("pull_out_early", 1.60), ("pull_out_mid", 3.20), ("pull_out_late", 4.40),
+                        ("pull_out_turn", 5.60), ("pull_out_finish", 6.80)):
+    COURSE_ACTORS[scenario] = "side_stop"
+    SCENARIOS[scenario] = VehicleScript(-9.70, 2.39, ((start, start+3.20, 0., .56),))
 PREFIX = "/validation_vehicle"
 
 

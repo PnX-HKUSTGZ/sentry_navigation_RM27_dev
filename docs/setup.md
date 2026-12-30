@@ -29,7 +29,7 @@ sudo apt install -y git patch xz-utils build-essential cmake pkg-config \
 | 需求 | 额外依赖 |
 | --- | --- |
 | Gazebo 与 RViz 双窗口录屏 | `sudo apt install x11-utils libx11-dev libxext-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev` |
-| CUDA 全局定位搜索 | 驱动支持对应显卡，安装 `clang-18` 且 `clang++-18 --print-targets` 包含 `nvptx64`。只加速全局搜索，主车演示固定用 CPU。 |
+| CUDA 全局定位搜索 | 驱动支持对应显卡，安装 `clang-18` 且 `clang++-18 --print-targets` 包含 `nvptx64`。只加速全局搜索，主车演示固定用 CPU。批量评估默认请求 CUDA，设备不可用时回退 CPU。 |
 | 离线三维回放 `tools/circuit-video` | `sudo apt install python3-pyqt5 qtbase5-dev libgl-dev` |
 
 录屏和 `drive-test` 还需要 Gazebo Transport 13 与 Messages 10 的 Python 绑定。用以下命令检查。若本机 ROS vendor 包没有提供绑定，可按 [Gazebo Harmonic 安装指南](https://gazebosim.org/docs/harmonic/install_ubuntu/)配置软件源，再安装 `python3-gz-transport13 python3-gz-msgs10`。
@@ -75,6 +75,10 @@ git -C "$RM27_REPO" cat-file -e "$(cat simulation/revision)^{commit}"
 | `.work/updated` | 指向训练地图的符号链接。已有链接或目录时保留原状。 |
 
 首次安装的[示例地图](../maps/rmuc2027-demo.tar.xz)来自单场仿真训练，包含配准后的点云、地形、搜索索引、观测统计和文件摘要。启动时会核对图纸、构建脚本和地图资源。自行训练后，`./tools/nav adapt` 会更新 `updated` 指向的版本，详见[训练流程](../evaluation/navigation/README.md)。`.work/map` 是理想几何对照图，演示不会自动选用。
+
+### V214 评估地图
+
+安装脚本只准备日常演示地图。要复现五辆旁车的评估，按[复现说明](RMUC2027-V214.md#reproduce)校验并解压三张训练地图。该步骤不会切换 `.work/updated`。要核对 GPU 搜索，检查构建后生成的 `build/sentry_navigation/search_ptx.hpp` 和评估记录的 `search_backend`。
 
 ## 4. 验证与启动
 

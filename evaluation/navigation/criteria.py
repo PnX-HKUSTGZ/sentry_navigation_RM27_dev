@@ -2,6 +2,55 @@
 
 import math
 
+import circuit
+
+
+def six_gate_complete(trial):
+    """Rebuild each lap from its recorded route and passage evidence."""
+    route, legs = trial["route"], trial["legs"]
+    if len(route) != len(legs) or len(route) < 2:
+        return False
+    try:
+        size = next(i for i, goal in enumerate(route[1:], 1) if goal[1:] == route[0][1:])
+        if (len(route)-1) % size or any(
+                goal[1:] != route[1+(i % size)][1:] for i, goal in enumerate(route[1:])):
+            return False
+        laps = circuit.summarize(legs, size)
+    except (StopIteration, KeyError, TypeError):
+        return False
+    return bool(laps) and all(lap["passed"] for lap in laps) and laps == trial.get("circuit")
+
+
+def registration_metrics(trial):
+    """Score stationary restarts separately from the initial fix and route errors."""
+    if not trial.get("relocalize"):
+        return {}
+    events = trial.get("recovery")
+    legs = trial["legs"]
+    if not isinstance(events, list):
+        events = []
+    result = dict(relocalization_events=len(events), relocalization_verified=False)
+    if not events or len(events) != len(legs) or len(legs) != len(trial["route"]):
+        return result
+    for event, leg in zip(events, legs):
+        if not isinstance(event, dict) or event.get("after") != leg["name"]:
+            return result
+        fields = ("time_s", "dt_s", "xy_m", "z_m", "yaw_deg", "max_linear_cmd")
+        if not all(type(event.get(k)) in (int, float) and math.isfinite(event[k]) for k in fields):
+            return result
+        # Use the same reference time tolerance as the boot-shadow check.
+        # Report accuracy as measured, without inventing a new pass threshold.
+        if not (type(event.get("attempts")) is int and event["attempts"] > 0 and
+                event["time_s"] > 0 and abs(event["dt_s"]) < .055 and event["xy_m"] >= 0. and
+                0. <= event["max_linear_cmd"] <= 1.e-6):
+            return result
+    result.update(relocalization_verified=True,
+                  relocalization_max_s=max(e["time_s"] for e in events),
+                  relocalization_max_xy_m=max(e["xy_m"] for e in events),
+                  relocalization_max_yaw_deg=max(abs(e["yaw_deg"]) for e in events),
+                  relocalization_max_cmd_mps=max(e["max_linear_cmd"] for e in events))
+    return result
+
 
 def shadow_metrics(record, trial):
     """A fix obtained only after restoring the full scan is a failed challenge."""
@@ -74,6 +123,8 @@ def checks(trial, gates, trace_names):
     legs = trial["legs"]
     complete = len(legs) == len(trial.get("route", [])) and bool(legs)
     stopped = complete and all(leg.get("passed") is True for leg in legs)
+    registration = registration_metrics(trial)
+    lap_coverage = six_gate_complete(trial) if trial.get("course") == "six_gate" else None
     avoidance = None
     if trial.get("actor_result"):
         avoidance = vehicle_passed(trial["actor_result"])
@@ -97,19 +148,26 @@ def checks(trial, gates, trace_names):
         else:
             resumed = (paused and interruption.get("stayed_folded") is True and
                        interruption.get("locked_at_restart") is True)
+    helper_failures = " ".join(f"{key}={code}" for key, code in
+                               sorted(trial.get("helper_exits", {}).items()) if code != 0)
     clean = (
         trial.get("sim_exit") == 0
         and trial.get("nav_exit") == 0
-        and all(code == 0 for code in trial.get("helper_exits", {}).values())
+        and not helper_failures
         and not trial.get("forced_shutdown")
         and not trial.get("error")
         and not trial.get("interrupted")
     )
     return dict(
+        **registration,
         route_stopped=stopped,
+        circuit_passed=lap_coverage,
         avoidance_passed=avoidance,
         corridor_audit=verified,
         interruption_passed=resumed if trial.get("cancel_in_gate") or trial.get("cancel_in_gap") else None,
         clean_exit=clean,
-        evaluation_passed=stopped and avoidance is not False and verified and transport and resumed and held and boot and clean,
+        helper_failures=helper_failures,
+        evaluation_passed=(stopped and registration.get("relocalization_verified", True)
+                           and lap_coverage is not False and avoidance is not False
+                           and verified and transport and resumed and held and boot and clean),
     )

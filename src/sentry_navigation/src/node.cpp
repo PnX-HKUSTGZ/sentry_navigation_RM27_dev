@@ -2,6 +2,8 @@
 #include "sentry/survey.hpp"
 #include "sentry/online_map.hpp"
 #include "sentry/journal.hpp"
+#include "sentry/arrival_journal.hpp"
+#include "sentry/cloud_input.hpp"
 #include <csignal>
 #include <geometry_msgs/msg/twist.hpp>
 #include <nav2_msgs/action/navigate_to_pose.hpp>
@@ -55,46 +57,65 @@ std::optional<Goal> goalOf(const Action::Goal& goal){
   if(!std::isfinite(p.x+p.y+p.z+rot.norm()) || std::abs(rot.norm()-1.)>.01) return {};
   return Goal{{p.x,p.y},yaw(rot.normalized())};
 }
-Cloud decode(const CloudMsg& m){
-  Cloud out;
-  if(m.header.frame_id!="left_mid360" || m.is_bigendian || m.point_step<12 || m.height!=1 ||
-     m.width>360*192 || uint64_t(m.width)*m.point_step>m.data.size()) return out;
-  int valid=0;
-  for(const auto& f:m.fields){
-    if(f.datatype==sensor_msgs::msg::PointField::FLOAT32 && f.count==1) {
-      if(f.name=="x" && f.offset==0) valid|=1;
-      if(f.name=="y" && f.offset==4) valid|=2;
-      if(f.name=="z" && f.offset==8) valid|=4;
-    }
-  }
-  if(valid!=7) return out;
-  out.reserve(m.width);
-  for(size_t i=0;i<m.width;++i){
-    Eigen::Vector3f p;
-    std::memcpy(p.data(),m.data.data()+i*m.point_step,12);
-    if(p.allFinite() && p.squaredNorm()>.145f*.145f && p.squaredNorm()<32*32) out.push_back(p);
-  }
-  return out;
-}
 }  // namespace
 
 class NavigationNode final : public rclcpp::Node {
  public:
   NavigationNode():Node("sentry_navigation"),
     world_(declare_parameter<std::string>("terrain","")),
-    estimator_(world_,declare_parameter("cuda_search",false),declare_parameter<int>("team_side",-1)),scene_(world_),
-    navigator_(world_,configuration()),survey_(declare_parameter<std::string>("survey_directory","")),
+    estimator_(world_,declare_parameter("cuda_search",false),declare_parameter<int>("team_side",-1),
+               declare_parameter("field_stop_correction",false)),
+    scene_(world_,declare_parameter("field_return_checks",false)),
+    navigator_(world_,configuration(),declare_parameter("check_initial_wall",false)),
+    survey_(declare_parameter<std::string>("survey_directory","")),
     journal_(declare_parameter<std::string>("sensor_journal",""),declare_parameter("dense_journal",false),
-             declare_parameter("stop_journal",false),declare_parameter("view_journal",false)){
+             declare_parameter("stop_journal",false),declare_parameter("view_journal",false),
+             declare_parameter("timed_journal",false)){
     if(!get_parameter("use_sim_time").as_bool()) throw std::runtime_error("simulation clock required");
+    convention_={declare_parameter("livox_dual",false),declare_parameter("driver_roll_rad",0.)};
+    if(declare_parameter("record_arrivals",false)){
+      if(!convention_.livox_dual) throw std::invalid_argument("arrival audit requires Livox dual layout");
+      arrivals_.start();
+    }
+    delayed_overlap_=declare_parameter("check_delayed_overlap",false);
+    bounded_imu_=declare_parameter("bounded_imu_interval",false);
+    travel_guard_=declare_parameter("field_travel_guard",false);
+    verify_lift_=declare_parameter("verify_hold_lift",false);
+    stationary_recovery_=declare_parameter("stationary_recovery",false);
+    if(delayed_overlap_ && journal_.recording())
+      estimator_.record_view=[this](bool current,double anchor,double t,double joint,
+                                    const Cloud& points,const std::vector<float>& times){
+        views_.write(current,anchor,t,joint,points,times);
+      };
+    if((delayed_overlap_ || bounded_imu_ || travel_guard_ || verify_lift_ || stationary_recovery_ ||
+        navigator_.checksWall() || navigator_.fieldGrade() || get_parameter("field_stop_correction").as_bool())
+       && !convention_.livox_dual)
+      throw std::invalid_argument("field recovery tests require Livox dual layout");
+    convention_.nativeFromDriver();  // validate before enabling subscriptions
+    imu_adapter_=ImuAdapter(imuConfiguration());
+    mask_snapshots_=declare_parameter("filter_snapshot_body",false);
+    min_exposure_=declare_parameter("minimum_exposure_s",0.);
+    if(!(min_exposure_>=0. && min_exposure_<=maxExposure))
+      throw std::invalid_argument("invalid minimum_exposure_s");
     if(survey_.active()) online_.emplace(world_);
+    navigator_.fixedMap(!survey_.active());
     auto sensor=rclcpp::SensorDataQoS();
     imu_=create_subscription<ImuMsg>("/livox/imu",sensor.keep_last(160),[this](const ImuMsg& m){
-      if(m.header.frame_id=="imu_link" && validStamp(timestamp(m.header))){
-        const Imu imu{timestamp(m.header),vectorOf(m.angular_velocity),vectorOf(m.linear_acceleration)};
-        journal_.write(imu);
-        estimator_.push(imu);
+      if(arrivals_) arrivals_.imu(now().nanoseconds(),int64_t(m.header.stamp.sec)*1000000000+m.header.stamp.nanosec);
+      if(m.header.frame_id!=convention_.imuFrame() || m.header.stamp.sec<0 || m.header.stamp.nanosec>=1000000000) return;
+      const double t=timestamp(m.header);
+      if(!validStamp(t+imu_offset_)) return;
+      const auto previous=imu_adapter_.warmups();
+      const Imu raw{t,vectorOf(m.angular_velocity),vectorOf(m.linear_acceleration)};
+      auto imu=imu_adapter_.convert(convention_.nativeImu(raw));
+      if(!imu){
+        if(imu_adapter_.warmups()==previous) ++imu_invalid_;
+        return;
       }
+      journal_.write(*imu);
+      if(bounded_imu_) estimator_.push(*imu,now().seconds());
+      else estimator_.push(*imu);
+      drainScan();
     });
     joint_=create_subscription<JointMsg>("/joint_states",sensor.keep_last(400),
         [this](const JointMsg& m){joints(m);});
@@ -144,12 +165,42 @@ class NavigationNode final : public rclcpp::Node {
       r->success=survey_.finish();
       r->message=survey_.state()+" "+std::to_string(survey_.frames())+" keyframes";
     });
+    if(stationary_recovery_){
+      // Parking may actively oppose slip even after reporting success.
+      // Release that loop only on a near-level pad, while the previous
+      // state is still valid. The client observes the downstream command
+      // and the vehicle settling before requesting a new localization.
+      prepare_=create_service<Trigger>("/sentry/prepare_relocalization",
+          [this](const Trigger::Request::SharedPtr,Trigger::Response::SharedPtr r){
+        if(active_ || navigator_.busy() || navigator_.committed()){
+          r->message="busy";return;
+        }
+        const double t=now().seconds();
+        const auto motion=estimator_.predict(std::min(estimator_.imuStamp(),estimator_.jointStamp()));
+        if(!motion || !estimator_.trusted(t) || !g_.connected || t-g_stamp_>.23 ||
+           !g_.ready(true) || motion->velocity.norm()>=.11 || std::abs(motion->omega.z())>=.12 ||
+           (motion->base.q*V3::UnitZ()).z()<std::cos(.05)){
+          r->message="no stationary level fix";return;
+        }
+        navigator_.cancel();
+        halt();
+        r->success=true;
+      });
+    }
     relocalize_=create_service<Trigger>("/sentry/relocalize",[this](const Trigger::Request::SharedPtr,
                                                                  Trigger::Response::SharedPtr r){
       if(active_ || navigator_.committed()) {r->message="busy";return;}
       // After leaving the start zone the boot-side prior is no longer valid.
       // Retain the last trusted pose for manual recovery in either half.
-      halt();navigator_.cancel();scene_.clear();estimator_.reset(false);r->success=true;
+      allow_station_view_=false;
+      if(stationary_recovery_ && g_.ready(true) && peer_tracks_.empty() && get_parameter("sweep").as_bool()){
+        const auto motion=estimator_.predict(std::min(estimator_.imuStamp(),estimator_.jointStamp()));
+        allow_station_view_=motion && navigator_.openForScan(*motion,scene_,now().seconds());
+      }
+      halt();navigator_.cancel();scene_.clear();
+      if(stationary_recovery_) estimator_.restartAtRest(now().seconds());
+      else estimator_.reset(false);
+      pending_.reset();r->success=true;
     });
     const bool rolling=declare_parameter("rolling_goals",false);
     action_=rclcpp_action::create_server<Action>(this,"/navigate_to_pose",
@@ -201,8 +252,33 @@ class NavigationNode final : public rclcpp::Node {
     finish(false,"SHUTDOWN");
   }
  private:
+  ImuCalibration imuConfiguration(){
+    ImuCalibration cfg;
+    auto xyz=[this](const std::string& name)->V3{
+      auto v=declare_parameter<std::vector<double>>(name,{0.,0.,0.});
+      if(v.size()!=3) throw std::invalid_argument(name+" needs three components");
+      return V3(v[0],v[1],v[2]);
+    };
+    const auto units=declare_parameter<std::string>("imu_accel_unit","m/s2");
+    if(units=="g") cfg.scale=9.81;
+    else if(units!="m/s2") throw std::invalid_argument("imu_accel_unit must be g or m/s2");
+    cfg.clock_offset=imu_offset_=declare_parameter("imu_clock_offset_s",0.);
+    cfg.gyro_bias=xyz("imu_gyro_bias_rad_s");
+    cfg.acc_bias=xyz("imu_accel_bias_m_s2");
+    cfg.imu_in_laser.p=xyz("imu_position_in_lidar_m");
+    const V3 rpy=xyz("imu_rpy_in_lidar_rad");
+    cfg.imu_in_laser.q=rz(rpy.z())*Eigen::AngleAxisd(rpy.y(),V3::UnitY())*Eigen::AngleAxisd(rpy.x(),V3::UnitX());
+    return cfg;
+  }
   PlannerConfig configuration(){
     PlannerConfig cfg;
+    cfg.drive_delay=declare_parameter("additional_drive_latency_s",0.);
+    cfg.field_grade=declare_parameter("field_grade_control",false);
+    cfg.landing_limit=declare_parameter("downhill_landing_limit",0.);
+    if(!(cfg.landing_limit==0. || (cfg.landing_limit>=.40 && cfg.landing_limit<=.61)))
+      throw std::invalid_argument("downhill_landing_limit must be zero or 0.40..0.61 m/s");
+    if(!(cfg.drive_delay>=0. && cfg.drive_delay<=.040))
+      throw std::invalid_argument("invalid additional_drive_latency_s");
     cfg.speed=declare_parameter("max_speed",cfg.speed);
     cfg.slope_speed=declare_parameter("slope_speed",cfg.slope_speed);
     cfg.gate_speed=declare_parameter("gate_speed",cfg.gate_speed);
@@ -224,22 +300,78 @@ class NavigationNode final : public rclcpp::Node {
     return t>0 && age>=-.05 && age<.48;
   }
   void joints(const JointMsg& m) {
+    if(m.header.stamp.sec<0 || m.header.stamp.nanosec>=1000000000) return;
     const double t=timestamp(m.header);
     if(!validStamp(t)) return;
     auto index=[&](const char* name)->size_t {return std::find(m.name.begin(),m.name.end(),name)-m.name.begin();};
     size_t y=index("gimbal_yaw_joint"),r=index("gimbal_roll_joint");
     if(std::max(y,r)>=std::min({m.name.size(),m.position.size(),m.velocity.size()})) return;
     const Joints sample{t,m.position[y],m.position[r],m.velocity[y],m.velocity[r]};
+    if(!std::isfinite(sample.yaw+sample.roll+sample.dyaw+sample.droll) || t<=estimator_.jointStamp()) return;
     journal_.write(sample);
     estimator_.push(sample);
     if(estimator_.joint()) g_.observe(*estimator_.joint());
+    if(verify_lift_) navigator_.observeLift(g_,now().seconds());
+    drainScan();
   }
-  void cloud(const CloudMsg& m) {
-    const double t=timestamp(m.header);
-    if(!validStamp(t)) return;
+  void cloud(const CloudMsg& m){
     const auto start=Clock::now();
-    Cloud raw=decode(m);
-    if(raw.empty()) return;
+    if(arrivals_) arrivals_.laser(now().nanoseconds(),int64_t(m.header.stamp.sec)*1000000000+m.header.stamp.nanosec,m);
+    TimedScan frame;
+    const auto error=decodeCloud(m,frame,min_exposure_,convention_);
+    if(error!=CloudError::none){
+      ++cloud_invalid_;
+      if(error==CloudError::clock){
+        ++clock_invalid_;
+        pending_.reset();
+        estimator_.invalidateClock();
+      }
+      return;
+    }
+    if(!validStamp(frame.end()) || frame.end()<=last_received_){
+      if(delayed_overlap_ && frame.end()>last_received_ && frame.end()>last_delayed_){
+        const double t=now().seconds();
+        if(t-frame.end()>=.48){
+          last_delayed_=frame.end();
+          estimator_.checkDelayed(frame,t);
+        }
+      }
+      ++cloud_stale_;
+      return;
+    }
+    last_received_=frame.end();
+    // Bounded latest-only synchronization. During an IMU outage, snapshots
+    // may still provide the existing lidar-only HOLD hint. Rolling exposures
+    // without a full IMU interval must never be used, even as such a hint.
+    if(pending_) drainScan(true);
+    pending_.emplace(Pending{std::move(frame),now().seconds(),elapsed(start)});
+    if(pending_->scan.end()>std::min(estimator_.imuStamp(),estimator_.jointStamp())) ++waits_;
+    drainScan();
+  }
+  void drainScan(bool force=false){
+    if(!pending_) return;
+    const auto start=Clock::now();
+    const double t=pending_->scan.end();
+    const double waited=now().seconds()-pending_->arrival;
+    if(!force && waited<.045 && t>std::min(estimator_.imuStamp(),estimator_.jointStamp())) return;
+    Pending input=std::move(*pending_);
+    pending_.reset();
+    if(!validStamp(t)){++cloud_stale_;return;}
+    journal_.write(input.scan);
+    const auto compensate_start=Clock::now();
+    const auto before=input.scan.points.size();
+    if((input.scan.rolling() || mask_snapshots_) && !estimator_.removeBody(input.scan)){
+      ++missing_geometry_;return;
+    }
+    body_returns_=before-input.scan.points.size();
+    if(!estimator_.compensate(input.scan)){++missing_motion_;return;}
+    deskew_ms_=elapsed(compensate_start)*1000;
+    duration_ms_=input.scan.duration*1000;
+    wait_ms_=waited*1000;
+    if(input.scan.rolling()) ++deskewed_;
+    else ++snapshots_;
+    const Cloud& raw=input.scan.points;
+    returns_=raw.size();
     journal_.write(t,raw,estimator_.initialized(),navigator_.detail()=="WAIT_VIEW" ||
                    navigator_.phase()==Phase::look);
     int old=estimator_.acquisitions;
@@ -259,7 +391,7 @@ class NavigationNode final : public rclcpp::Node {
           navigator_.refreshMap(t);
       }
     }
-    scan_ms_=elapsed(start)*1000;
+    scan_ms_=(input.decode_s+elapsed(start))*1000;
   }
   void halt(){cmd_->publish(Twist{});}
   void finish(bool ok,const std::string& why){
@@ -272,6 +404,8 @@ class NavigationNode final : public rclcpp::Node {
     active_.reset();
   }
   void reset(){
+    allow_station_view_=station_view_=false;
+    pending_.reset();imu_adapter_.clear();scene_guard_.reset();last_received_=last_delayed_=-1.;
     for(auto& peer:peer_tracks_) peer=Track{};
     halt();navigator_.reset();finish(false,"TIME_RESET");scene_.clear();estimator_.reset(true);
     g_={};g_stamp_=last_tf_=report_at_=requested_=spin_request_=-1;
@@ -291,7 +425,11 @@ class NavigationNode final : public rclcpp::Node {
   }
   void sweep(double t,bool scanning){
     if(!get_parameter("sweep").as_bool() || !spin_->service_is_ready() || t-spin_request_<.5) return;
-    if((scanning && g_.ready(true)) || (!scanning && g_.spinning)){
+    // Only a short, already started upright parking scan can reverse
+    // during the return stroke. New sweeps still start at the home stop.
+    const bool resume=scanning && navigator_.resumeParkingScan() && !g_.spinning &&
+        g_.raisedForView() && t>=g_.joints.t && t-g_.joints.t<.060;
+    if((scanning && (g_.ready(true) || resume)) || (!scanning && g_.spinning)){
       auto req=std::make_shared<Switch::Request>();
       req->data=scanning;
       spin_->async_send_request(req,[](rclcpp::Client<Switch>::SharedFuture f){(void)f.get();});
@@ -334,7 +472,8 @@ class NavigationNode final : public rclcpp::Node {
     // In particular, a single tick can cross the 10 mm alignment band.
     // This is an observer message, separate from the sensor-only journal.
     const bool braking=journal_.recording() && (navigator_.phase()==Phase::align ||
-                                                navigator_.phase()==Phase::settle);
+                                                navigator_.phase()==Phase::settle ||
+                                                (navigator_.checksWall() && navigator_.phase()==Phase::cross));
     if(!changed && !trimming && !braking && t<report_at_) return;
     report_at_=t+.095;
     if(changed){
@@ -368,11 +507,20 @@ class NavigationNode final : public rclcpp::Node {
       {"wall_watchdog_stops",watchdog_stops_},{"max_control_gap_ms",max_control_gap_ms_},
       {"survey",survey_.state()},{"keyframes",survey_.frames()},{"map_points",survey_.points()},
       {"target_yaw",navigator_.targetYaw()},{"clearance",navigator_.clearance()},
+      {"beside_track",navigator_.besideTrack()},
       {"lateral",navigator_.lateral()},{"offset",navigator_.shift()},{"fold_bias",navigator_.foldBias()},
-      {"imu",estimator_.imuStamp()},
+      {"imu",estimator_.imuStamp()},{"imu_invalid",imu_invalid_},{"imu_warmups",imu_adapter_.warmups()},
+      {"cloud_invalid",cloud_invalid_},
+      {"clock_invalid",clock_invalid_},{"cloud_stale",cloud_stale_},{"missing_motion",missing_motion_},
+      {"self_returns",body_returns_},{"missing_geometry",missing_geometry_},
+      {"snapshots",snapshots_},{"deskewed",deskewed_},{"deskew_ms",deskew_ms_},{"returns",returns_},
+      {"exposure_ms",duration_ms_},{"sync_waits",waits_},{"sync_ms",wait_ms_},
+      {"scene_stops",scene_guard_.stops()},
       {"scan",estimator_.lastScan()},{"scan_ms",scan_ms_},{"plan_ms",navigator_.plan_ms},
       {"plans",navigator_.replans},{"brakes",navigator_.brakes},{"inliers",estimator_.match.inliers},
       {"innovation",estimator_.innovation},{"weak_direction",estimator_.match.weak_direction},
+      {"slow_checks",estimator_.slow_checks},{"slow_updates",estimator_.slow_updates},
+      {"relative_updates",estimator_.relative_updates},{"gyro_bias",estimator_.gyroBias().norm()},
       {"tracking_score",estimator_.match.quality},{"rejected",estimator_.rejected},
       {"acquired",estimator_.acquisitions},{"score",a.best.quality},{"runner_up",a.alternative},
       {"symmetric",a.symmetric},{"mirror_travel_m",a.mirror_travel_m},
@@ -389,9 +537,60 @@ class NavigationNode final : public rclcpp::Node {
       {"joint_rates",{g_.joints.dyaw,g_.joints.droll}},{"ack",g_.ack_t},{"ack_up",g_.ack_up},
       {"cmd",{cmd.world.x(),cmd.world.y(),cmd.yaw_rate}},{"foreground",scene_.returns},
       {"foreground_shape",scene_.foreground_shape},{"beam_returns",scene_.beam_returns},
+      {"isolated_returns",scene_.isolated},
       {"tracks",Json::array()}};
     if(const auto age=navigator_.viewAge(); age && navigator_.phase()==Phase::drive)
       data["path_view_age_s"]=*age;
+    if(const auto* veto=navigator_.crossingBlock()) data["crossing_veto"]=veto;
+    if(verify_lift_ && navigator_.phase()==Phase::raise)
+      data["lift_confirmed"]=navigator_.liftConfirmation();
+    if(navigator_.checksWall()) data["pending_walls"]=navigator_.pendingWalls();
+    if(travel_guard_) data["travel_guard_stops"]=travel_stops_;
+    if(navigator_.fieldGrade()) data["stacked_updates"]=estimator_.stacked_updates;
+    if(navigator_.fieldGrade() && navigator_.phase()==Phase::drive && navigator_.plan().lane){
+      const auto& lane=*navigator_.plan().lane;
+      data["lane_length_m"]=lane.length;
+      data["lane_incoming"]=lane.incoming;
+      data["lane_yaw"]=lane.bearing();
+    }
+    if(stationary_recovery_){
+      data["station_view_allowed"]=allow_station_view_;
+      data["station_view"]=station_view_;
+    }
+    if(stationary_recovery_ && estimator_.anchored_searches){
+      data["anchored_searches"]=estimator_.anchored_searches;
+      data["anchored_fixes"]=estimator_.anchored_fixes;
+    }
+    if(bounded_imu_){
+      data["bounded_intervals"]=estimator_.bounded_intervals;
+      data["bounded_max_s"]=estimator_.bounded_max_s;
+    }
+    if(delayed_overlap_){
+      data["sparse_checks"]=scene_.sparse_checks;
+      data["delayed_checks"]=estimator_.delayed_checks;
+      data["timed_links"]=estimator_.timedChecks();
+      data["skipped_checks"]=estimator_.skipped_checks;
+      data["busy_fresh"]=estimator_.busy_fresh;
+      data["slowest_review_ms"]=estimator_.slowest_review_ms;
+      data["delayed_turns"]=estimator_.delayed_turns;
+      data["delayed_views"]=estimator_.delayedViews();
+      data["split_views"]=estimator_.splitViews();
+      data["coast_views"]=estimator_.brakingViews();
+      data["coast_settled"]=estimator_.settledSpan();
+      data["coast_searches"]=estimator_.coast_searches;
+      data["late_searches"]=estimator_.late_searches;
+      data["checked_stops"]=estimator_.checkedStops();
+      data["inclined_checks"]=estimator_.inclinedChecks();
+      data["continuity_searches"]=estimator_.continuity_searches;
+      data["delayed_span"]=estimator_.delayedSpan();
+      data["delayed_searches"]=estimator_.delayed_searches;
+      data["gap_bound_s"]=estimator_.gap_bound_s;
+      const auto& match=estimator_.delayedFit();
+      if(match.pairs>0)
+        data["late_fit"]={{"pairs",match.pairs},{"support",match.support},
+                          {"rms",match.residual},{"planar",match.planar},
+                          {"m",match.pose.p.norm()},{"rad",match.pose.q.angularDistance(Q::Identity())}};
+    }
     if(motion) {
       const auto& m=*motion;
       data["pose"]={m.base.p.x(),m.base.p.y(),m.base.p.z(),m.base.heading()};
@@ -435,7 +634,16 @@ class NavigationNode final : public rclcpp::Node {
     for(const auto& obs:scene_.obstacles(t)) {
       if(obs.unseen) data["unseen_areas"].push_back({obs.id,obs.p.x(),obs.p.y(),obs.radius,obs.stamp});
       else if(obs.surface()) ++patches;
-      else data["tracks"].push_back({obs.id,obs.p.x(),obs.p.y(),obs.v.x(),obs.v.y(),obs.radius,obs.stamp,obs.hits});
+      else {
+        data["tracks"].push_back({obs.id,obs.p.x(),obs.p.y(),obs.v.x(),obs.v.y(),obs.radius,obs.stamp,obs.hits});
+        if(obs.shapeKnown()) data["parked_bounds"].push_back({obs.id,obs.box.low.x(),obs.box.low.y(),
+            obs.box.high.x(),obs.box.high.y(),obs.box.observations});
+        if(obs.shapeKnown() && obs.measured.observations)
+          data["parked_measured"].push_back({obs.id,obs.measured.low.x(),obs.measured.low.y(),
+              obs.measured.high.x(),obs.measured.high.y(),obs.measured.observations});
+        if(obs.confirmedFace(t)) data["parked_faces"].push_back({obs.id,obs.face.axis,obs.face.sign,
+            obs.face.limit,obs.face.frames,obs.face.last});
+      }
     }
     data["unmapped_patches"]=patches;
     data["detections"]=Json::array();
@@ -454,14 +662,21 @@ class NavigationNode final : public rclcpp::Node {
     const double t=now().seconds();
     if(t<tick_t_-.02) reset();
     tick_t_=t;
+    drainScan();
     if(active_ && active_->is_canceling()) {halt();navigator_.cancel();finish(false,"CANCELED");}
     const double at=std::min(estimator_.imuStamp(),estimator_.jointStamp());
     const auto motion=estimator_.predict(at);
     g_.connected=g_.connected && t-g_stamp_<.23 && t-g_stamp_>=-.02;
-    const bool trusted=motion && estimator_.trusted(t) && g_.connected && t-scene_.stamp<.36;
+    const bool ready=motion && estimator_.trusted(t) && g_.connected &&
+        scene_guard_.allow(t,scene_.stamp,motion->velocity.head<2>().norm());
+    const bool trusted=ready && (!travel_guard_ ||
+        SceneGuard::inertial(t-estimator_.imuStamp(),motion->velocity.head<2>().norm()));
+    if(ready && !trusted && valid_) ++travel_stops_;
     starting_view_=!trusted && !active_ && !navigator_.committed() &&
         g_.connected && estimator_.needsStartView(t) &&
         get_parameter("sweep").as_bool() && get_parameter("open_start_zone").as_bool();
+    station_view_=allow_station_view_ && !trusted && !active_ && !navigator_.committed() &&
+        g_.raisedForView() && estimator_.needsStationView(t);
     Command cmd;
     if(trusted){
       odometry(*motion);
@@ -474,31 +689,61 @@ class NavigationNode final : public rclcpp::Node {
       // Before a fix, a second viewpoint can be obtained from the
       // independent yaw link. The drive continues to publish only zero.
       if(starting_view_ && !g_.want_upright && t-requested_>.55) request(true,t);
-      if(!estimator_.initialized()) sweep(t,starting_view_);
+      // A state can persist after the IMU expires, before the next scan
+      // invalidates it. In field tests stop an independent turret sweep
+      // then, while the drive is inhibited. Do not alter the boot survey.
+      if(!estimator_.initialized() || (verify_lift_ && !estimator_.trusted(t)))
+        sweep(t,starting_view_ || station_view_);
     }
     Twist twist;
     const bool driving=(active_ && !cmd.success && !cmd.abort) || navigator_.parking();
     if(trusted && driving && cmd.world.allFinite() && std::isfinite(cmd.yaw_rate)){
-      const double lead=std::clamp(t-motion->t+.012,0.,.065);
+      // Rotate translation into the estimated chassis axes at actuation.
+      // The frozen velocity loop accounts for the nominal 12 ms. Additional
+      // command transport is a calibration input, never a simulator reading.
+      const double lead=std::clamp(t-motion->t+.012+navigator_.driveDelay(),0.,.065);
       const V2 body=Eigen::Rotation2Dd(-motion->base.heading()-lead*motion->omega.z())*bounded(cmd.world,3.);
       twist.linear.x=body.x();twist.linear.y=body.y();twist.angular.z=std::clamp(cmd.yaw_rate,-6.,6.);
     }
     const bool rest=trusted && ((!active_ && !navigator_.parking()) ||
                                (cmd.rest && cmd.yaw_rate==0 && cmd.world.isZero()));
     if(!rest || !resting_) cmd_->publish(twist);
+    if(arrivals_) arrivals_.control(std::llround(t*1.e9),trusted,!rest || !resting_,bool(active_),twist);
     resting_=rest;
     if(active_ && (cmd.success || cmd.abort)) finish(cmd.success,navigator_.detail());
     report(t,trusted,motion,cmd);
   }
   World world_;
+  ArrivalJournal arrivals_;
+  ViewJournal views_;
+  bool delayed_overlap_=false;
+  bool stationary_recovery_=false;
+  bool bounded_imu_=false;
+  bool travel_guard_=false;
+  size_t travel_stops_=0;
+  bool verify_lift_=false;
+  double last_delayed_=-1.;
   Estimator estimator_;
   Perception scene_;
+  SceneGuard scene_guard_;
   Navigator navigator_;
   Survey survey_;
   std::optional<OnlineMap> online_;
   Journal journal_;
+  InputConvention convention_;
+  ImuAdapter imu_adapter_;
+  double imu_offset_=0.;
+  double min_exposure_=0.;
+  bool mask_snapshots_=false;
+  size_t body_returns_=0,missing_geometry_=0;
+  struct Pending {TimedScan scan;double arrival,decode_s;};
+  std::optional<Pending> pending_;
+  double last_received_=-1.,deskew_ms_=0.,duration_ms_=0.,wait_ms_=0.;
+  size_t imu_invalid_=0,cloud_invalid_=0,clock_invalid_=0,cloud_stale_=0,missing_motion_=0;
+  size_t snapshots_=0,deskewed_=0,waits_=0,returns_=0;
   Gimbal g_;
   bool starting_view_=false;
+  bool allow_station_view_=false,station_view_=false;
   int epoch_=0,published_plan_=0;
   double spin_request_=-1;
   double last_tf_=-1,requested_=-1,tick_t_=0,g_stamp_=-1,goal_start_=0,scan_ms_=0,report_at_=-1;
@@ -523,7 +768,7 @@ class NavigationNode final : public rclcpp::Node {
   rclcpp::Publisher<String>::SharedPtr status_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_;
   rclcpp::Client<Switch>::SharedPtr upright_,spin_;
-  rclcpp::Service<Trigger>::SharedPtr relocalize_,save_;
+  rclcpp::Service<Trigger>::SharedPtr prepare_,relocalize_,save_;
   rclcpp_action::Server<Action>::SharedPtr action_;
   std::shared_ptr<Handle> active_;
   rclcpp::TimerBase::SharedPtr timer_,watchdog_;

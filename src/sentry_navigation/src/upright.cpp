@@ -301,6 +301,121 @@ bool Planner::dockClear(const V2& a,const V2& b,double yaw) const {
   return fixedHeading(a,b,yaw) || dockMargin(a,b,yaw,true)>=.001;
 }
 
+bool ParkedApproach::stationaryHold(const std::vector<Track>& tracks,double t) const {
+  // Only the final zero-command dwell may outlast a motion certificate.
+  // Reject new obstacles, a departure indication or an expired identity.
+  if(tracks.size()!=1) return false;
+  const Track& o=tracks.front();
+  return id>0 && o.id==id && o.shapeKnown() && !o.unseen && o.box.observations>=5 &&
+         o.hits>=8 && o.brake_hint.norm()<=.20 && t-o.stamp>1.65 && t-o.stamp<=o.lifetime();
+}
+
+double ParkedApproach::margin(const Track& o,const V2& p,double t) const {
+  if(id<=0 || o.id!=id || !o.shapeKnown() || o.unseen || o.box.observations<5 ||
+     o.hits<8 || t<o.stamp || t-o.stamp>1.65 || o.brake_hint.norm()>.20 ||
+     axis<0 || axis>1 || std::abs(sign)!=1) return -1.;
+  const auto span=o.box.high-o.box.low;
+  if(!span.allFinite() || span.minCoeff()<.24 || span.maxCoeff()>.85) return -1.;
+  double wall=sign>0?o.box.high[axis]:o.box.low[axis];
+  if(o.measured.observations>=4 && (o.measured.high-o.measured.low).minCoeff()>.37){
+    // Four broad views can supersede up to 70 mm of inferred, unobserved
+    // extent. Keep every measured extremum and the full sensor reserve.
+    wall=sign>0?std::max(wall-.070,o.measured.high[axis]):
+                std::min(wall+.070,o.measured.low[axis]);
+  }
+  // Preserve the 70 mm measurement allowance. The CAD bound is monotone
+  // over this narrow yaw interval. The controller checks another 45 mm
+  // throughout its response and braking prediction.
+  return sign*(p[axis]-wall)-.070-axialSupport(swept_yaw);
+}
+
+double ParkedApproach::goalMargin(const Track& o,const V2& goal,double t) const {
+  const double swept=margin(o,goal,t);
+  if(swept<0.) return swept;
+  return swept+axialSupport(swept_yaw)-axialSupport(yaw_limit);
+}
+
+V2 Planner::besideAim(const ParkedApproach& face,const V2& goal,
+                      const std::vector<Track>& tracks,double t) const {
+  // The stop controller accepts a small disc about the requested point.
+  // A measured neighbour can leave only the outside of that disc free
+  // under the rolling envelope. Keep all measured extrema. Bias only
+  // the braking point and keep every arrival check on the original goal.
+  if(!cfg_.field_grade || tracks.size()!=1) return goal;
+  const auto& o=tracks.front();
+  if(o.id!=face.id || !o.shapeKnown() || o.unseen || o.hits<12 ||
+     o.measured.observations<7 || (o.measured.high-o.measured.low).minCoeff()<.38 ||
+     t<o.stamp || t-o.stamp>.23 || !o.brake_hint.isZero() || !o.returnSweep(t).isZero() ||
+     face.goalMargin(o,goal,t)>=ParkedApproach::stopped) return goal;
+  const double away=ParkedApproach::rolling+.002-face.margin(o,goal,t);
+  if(!(away>0. && away<.0235)) return goal;
+  return goal+away*face.sign*V2::Unit(face.axis);
+}
+
+bool Planner::besideClear(const ParkedApproach& face,const V2& from,const V2& goal,
+                          const std::vector<Track>& tracks,double t) const {
+  const V2 aim=besideAim(face,goal,tracks,t);
+  const V2 delta=aim-from;
+  if(!delta.allFinite() || delta.norm()>.36 || (goal-from).norm()>.36) return false;
+  bool seen=false;
+  for(const auto& o:tracks){
+    if(o.id==face.id){
+      if(seen || face.goalMargin(o,aim,t)<ParkedApproach::stopped ||
+         face.margin(o,from,t)<ParkedApproach::rolling) return false;
+      seen=true;
+    } else {
+      // Bound the entire chord against every other track, including its
+      // possible movement during the next 0.8 s. No second exception.
+      const auto p=o.position(t);
+      const double u=std::clamp((p-from).dot(delta)/std::max(1.e-9,delta.squaredNorm()),0.,1.);
+      if(!((from+u*delta-p).norm()>kRadius+o.radius+.13+.8*o.v.norm())) return false;
+    }
+  }
+  if(!seen) return false;
+  // Only an open, flat landing qualifies. Keep the full rotation disk
+  // against the static terrain, plus a cell diagonal and sampling pad.
+  const int n=1+int(delta.norm()/.018);
+  for(int i=0;i<=n;++i){
+    const V2 p=from+(double(i)/n)*delta;
+    const int k=world_.cell(p);
+    if(!standable(k) || world_.excluded(k) || world_.terrain[k].slope>.045 ||
+        world_.clearance[k]<kRadius+1.42*world_.res+.02 || !pivotClear(p)) return false;
+  }
+  return true;
+}
+
+std::optional<ParkedApproach> Planner::beside(const V2& goal,double yaw,
+                                             const std::vector<Track>& tracks,double t) const {
+  if(!std::isfinite(yaw) || std::abs(std::remainder(yaw,kPi/2))>.025 || !goal.allFinite()) return {};
+  for(const auto& o:tracks){
+    if(!o.shapeKnown() || o.unseen || (goal-o.p).norm()>kRadius+o.radius+.14) continue;
+    // Give a nearby neighbour space to start during the pivot turn.
+    // Bias the observed staging point toward our own side of its lane.
+    // The requested pose and the 36 cm certificate for the complete
+    // fixed-heading chord stay unchanged. Keep the shorter fallbacks.
+    if(cfg_.field_grade && o.measured.observations>=5 && o.hits>=8 && tracks.size()==1){
+      for(int axis:{0,1}) for(int sign:{-1,1}){
+        const V2 n=sign*V2::Unit(axis),side=normal(n);
+        const double offset=(goal-o.p).dot(side);
+        if(std::abs(offset)<.15 || std::abs(offset)>.54) continue;
+        const V2 pivot=goal+.27*n+std::copysign(.165,offset)*side;
+        ParkedApproach face{o.id,axis,sign,pivot};
+        if(face.goalMargin(o,goal,t)>.19 || o.separation(pivot,t)<kRadius+.12) continue;
+        if(besideClear(face,pivot,goal,tracks,t)) return face;
+      }
+    }
+    // Prefer the outermost certified turning point. The extra 80 mm
+    // protects the final exposure and braking interval if the car starts.
+    for(int axis:{0,1}) for(int sign:{-1,1}) for(double distance:{.225,.20,.175,.145}){
+      const V2 pivot=goal+distance*sign*V2::Unit(axis);
+      ParkedApproach face{o.id,axis,sign,pivot};
+      if(face.goalMargin(o,goal,t)>.19 || o.separation(pivot,t)<kRadius+.12) continue;
+      if(besideClear(face,pivot,goal,tracks,t)) return face;
+    }
+  }
+  return {};
+}
+
 std::optional<V2> Planner::dockGuide(const V2& pivot,const V2& from,const V2& to,
                                      double yaw,double measured) const {
   // Approaching a diagonal seam, even a centimetre of lateral drift can

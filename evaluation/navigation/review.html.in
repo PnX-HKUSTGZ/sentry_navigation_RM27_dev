@@ -136,7 +136,10 @@ var phase=[
 var colors={line:"#005ec6",start:"#172f41",target:"#126f5d",failed:"#b93022",car:"#ba5d16"};
 function option(node,value,text){add(node,"option",text).value=String(value)}
 function name(r){
-  var p=[r.course,r.actor,r.random_seed,r.dropout,r.cancel_phase?"取消 "+r.cancel_phase:null,
+  var mode=r.sensor_profile==="snapshot"?"冻结快照":r.sensor_profile;
+  var p=[r.test,r.course,r.actor,mode,r.real_trace?"拟真 "+r.real_trace:null,r.sensor_seed!==undefined?"种子 "+r.sensor_seed:null,
+        r.flatten_time?"抹去点时":null,r.relocalize?"停车重定位":null,
+        r.random_seed,r.dropout,r.cancel_phase?"取消 "+r.cancel_phase:null,
         r.boot_shadow?"遮挡 "+r.boot_shadow:null,r.distance_only?"距离优先":null];
   return p.filter(Boolean).join(" · ");
 }
@@ -330,7 +333,8 @@ function selectLeg(index){
 function change(){
   var r=current=runs[Number(el("choose").value)||0],m=data.maps[r.map_hash];
   el("context").textContent=r.sim+"　·　"+(r.map_name||r.map||"—")+"　·　代码 "+short(r.code)+"　·　"+(r.search_backend||"—");
-  el("condition").textContent=(m?"底图为本次导航先验":"未找到相同摘要的底图，仅显示轨迹")+"　·　"+r.run;
+  el("condition").textContent=(m?"底图为本次导航先验":"未找到相同摘要的底图，仅显示轨迹")+
+    (r.code?"　·　导航 "+r.code.slice(0,8):"")+"　·　"+r.run;
   var v=el("verdict");
   v.textContent=r.full_verified===undefined?"完整复核缺失":r.full_verified?"完整复核通过":"完整复核未通过";
   v.className=r.full_verified===undefined?"":r.full_verified?"good":"bad";
@@ -366,6 +370,38 @@ function change(){
        "航向 RMSE "+number(r.yaw_rmse_deg,3,"°"),"高度 RMSE "+number(r.z_rmse_cm,2," cm")]);
   row(["导航 CPU "+number(r.cpu_s_per_sim_s,3," s / 仿真秒"),"驻留内存峰值 "+number(r.peak_mib,0," MiB"),
        "扫描处理 P95 "+number(r.scan_p95_ms,2," ms")]);
+  if(r.sensor_profile && r.sensor_profile!=="snapshot"){
+    row(["传感器工况 "+r.sensor_profile,"输入复核 "+flag(r.sensor_verified),
+         "帧末平均延迟 "+number(r.model_end_age_ms,1," ms"),"观测超时保护 "+number(r.scene_stops,0," 次")]);
+    row([r.flatten_time?"已抹去点时":"去畸变 "+number(r.deskewed,0," 帧"),
+         "车身过滤与补偿 P95 "+number(r.deskew_p95_ms,2," ms"),
+         "保留点数中位数 "+number(r.returns_median,0),"自车回波中位数 "+number(r.self_returns_median,0)]);
+    row(["IMU 缺失 "+number(r.model_imu_loss,0," 次"),"模拟漏发点云 "+number(r.model_skipped,0," 帧")]);
+  }
+  if(r.real_trace){
+    row(["日志拟真 "+r.real_trace,"接收复核 "+flag(r.field_inputs_matched),"工况复核 "+flag(r.field_verified),
+         "正常行驶 "+number(r.field_windows,0," 个整秒窗口")]);
+    row(["雷达 "+number(r.field_lidar_hz,2," Hz"),"IMU "+number(r.field_imu_hz,2," Hz"),
+         "帧头到接收 "+number(r.field_head_age_ms,1," ms"),"P95 "+number(r.field_head_p95_ms,1," ms"),
+         "旧前端抽样 "+number(r.field_points,0," 点")]);
+    row(["匹配间断 "+number(r.field_gaps,0," 次"),"最长 IMU 间隔 "+number(r.field_max_gap_ms,1," ms"),
+         "失信时异常指令 "+number(r.field_unsafe_ticks,0," 次")]);
+    if(r.field_speed_mps!==undefined) row(["断流时 "+number(r.field_speed_mps,2," m/s"),
+      "发出零速 "+number(r.field_zero_s*1000,0," ms"),"收到零速后位移 "+number(r.field_brake_m*100,1," cm"),
+      "恢复定位 "+number(r.field_trust_s,2," s"),"重新发车 "+number(r.field_resume_s,2," s")]);
+  }
+  if(r.drive_verified!==undefined)row(["命令延迟复核 "+flag(r.drive_verified),
+    "实测平均 "+number(r.drive_mean_ms,2," ms"),"导航预估 "+number(r.drive_estimate_ms,1," ms")]);
+  if(r.drive_expired>0)row(["清空命令队列 "+number(r.drive_expired,0," 次"),
+    r.drive_expiry_reason?"首次 "+number(r.drive_first_expiry_s,3," s")+" ("+r.drive_expiry_reason+")":null,
+    "丢弃运动指令 "+number(r.drive_dropped_motion,0," 条"),
+    "丢弃零指令 "+number(r.drive_dropped_stop,0," 条")]);
+  if(r.relocalize)row(["停车重定位记录 "+flag(r.relocalization_verified),
+    number(r.relocalization_events,0," 次"),"最长 "+number(r.relocalization_max_s,2," s"),
+    "最大平面误差 "+number(r.relocalization_max_xy_m*100,2," cm"),
+    "最大航向误差 "+number(r.relocalization_max_yaw_deg,2,"°"),
+    "最大平移指令 "+number(r.relocalization_max_cmd_mps,3," m/s")]);
+  if(r.circuit_passed!==undefined)row(["每圈覆盖六个洞口 "+flag(r.circuit_passed)]);
   if(r.gates)row(["洞顶最小净距 "+number(r.roof_min_m*1000,2," mm"),"侧墙最小净距 "+number(r.side_min_m*1000,2," mm"),
     "编码器越限采样 "+number(r.encoder_excursions,0)]);
   if(r.passages.length){
@@ -385,13 +421,22 @@ function change(){
         "横滚 "+number(p.encoder_roll_violations,0," 帧")].join("　·　"),"failed");
     });
   }
-  if(r.actor)row(["避障 "+flag(r.avoidance_passed),"轮廓重叠样本 "+number(r.overlap_samples,0)]);
+  if(r.actor)row(["避障 "+flag(r.avoidance_passed),"轮廓重叠样本 "+number(r.overlap_samples,0),
+    "最小车间距 "+number(r.min_gap_m*100,2," cm")]);
+  if(r.actor_path_m)row(["测试车各自行程 "+r.actor_path_m.split(" ").map(function(m){
+    return number(Number(m),2," m");
+  }).join(" / "),"主车最大平移指令 "+number(r.max_linear_cmd_mps,2," m/s"),
+    r.actor_sensor_wait_s>0?"生成车辆后等待传感器恢复 "+number(r.actor_sensor_wait_s,2," s"):null]);
   if(r.dropout)row(["断流 "+flag(r.drop_ok),"撤销指令 "+number(r.held_after_s*1000,0," ms"),
-    "制动位移 "+number(r.brake_peak_displacement_m*100,1," cm"),"恢复 "+number(r.recovery_s,3," s")]);
+    "制动位移 "+number(r.brake_peak_displacement_m*100,1," cm"),
+    "停稳 "+number(r.brake_settled_s,3," s"),"恢复 "+number(r.recovery_s,3," s")]);
   if(r.cancel_phase)row(["中断与续行 "+flag(r.interruption_passed)]);
-  if(r.boot_shadow)row(["启动遮挡 "+flag(r.boot_shadow_passed)]);
+  if(r.boot_shadow)row(["启动遮挡 "+flag(r.boot_shadow_passed),
+    "移除点数占比 "+number(r.boot_removed*100,1,"%"),"定位耗时 "+number(r.boot_delay_s,2," s")]);
   if(r.hold_seconds)row(["额外驻车 "+number(r.hold_seconds,1," s"),flag(r.hold_passed)]);
   if(r.failure)add(e,"p",String(r.failure),"failed");
+  if(r.helper_failures)add(e,"p","辅助进程异常退出　"+r.helper_failures,"failed");
+  if(r.forced_shutdown)add(e,"p","进程未正常结束　"+r.forced_shutdown,"failed");
   var g=clear("gates");
   if(r.passages.length){
     var table=add(g,"table",""),head=add(add(table,"thead",""),"tr",""),body=add(table,"tbody","");

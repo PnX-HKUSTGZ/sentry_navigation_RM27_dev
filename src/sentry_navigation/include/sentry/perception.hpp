@@ -23,7 +23,7 @@ struct Aperture {
 };
 class Tracker {
  public:
-  void match(std::vector<Track>& detections,double t);
+  void match(std::vector<Track>& detections,double t,bool remember_motion=false);
   const std::vector<Track>& tracks() const { return tracks_; }
   void clear(){tracks_.clear();}
  private:
@@ -41,6 +41,7 @@ class OccupancyHistory {
     Track body;
     V2 closing=V2::Zero();
     double cleared_at=-1.;
+    double lifetime() const {return body.hits<4?3.:body.lifetime();}
   };
   std::vector<Area> areas_;
 };
@@ -57,7 +58,8 @@ class JambWidths {
 };
 class Perception {
  public:
-  explicit Perception(const World& w):world_(w),apertures_(w.gates.size()),widths_(w.gates.size()){
+  explicit Perception(const World& w,bool field_returns=false)
+      :world_(w),apertures_(w.gates.size()),widths_(w.gates.size()),field_returns_(field_returns){
     observed_.fill(-1.);
   }
   void observe(const Cloud& raw,const Motion& motion);
@@ -75,7 +77,8 @@ class Perception {
   void clear();
   double blindTime(const V2& direction,double now) const;
   double departureAge(const V2& direction,double now) const;
-  size_t returns=0;
+  size_t returns=0,isolated=0;
+  int sparse_checks=0;
   int beam_returns=0;
   std::array<double,3> foreground_shape{};
   double stamp=-1;
@@ -87,6 +90,11 @@ class Perception {
   Tracker tracker_;
   OccupancyHistory occupied_;
   std::vector<Track> detections_;
+  std::vector<V3> isolated_last_;
+  bool field_returns_=false;
+  std::vector<V2> pending_;
+  Cloud sparse_prior_;
+  Pose sparse_pose_;
   // Short-term, map-fixed patches of tall structures missing from the prior.
   struct Patch {
     Track obstacle;

@@ -345,9 +345,68 @@ double TravelBounds::lower(const World& w,const V2& position) const {
   return (steps_[i]-1)*w.res;
 }
 
+double TravelBounds::sectionLower(const World& w,const V2& start,const V2& end,double budget) const{
+  if(!start.allFinite() || !end.allFinite() || w.cell(start)!=start_) return 0.;
+  const double grid=lower(w,end);
+  if(w.mode!="adapted" || grid<=0. || grid>budget || !std::isfinite(budget)) return grid;
+  // The grid bound prices a diagonal like an axial step. Tighten it at
+  // a long detour without using a planner's (upper bound) route length.
+  // Every continuous path crosses these parallel sections in order at
+  // least once. Moving freely inside each open interval, and through any
+  // obstacles BETWEEN sections, can only shorten such a path.
+  const auto delta=(end-start).cwiseAbs().eval();
+  const int a=delta.x()>=delta.y()?0:1,b=1-a;
+  constexpr int parts=10;
+  if(delta[a]<parts*w.res || delta.norm()<.55*budget) return grid;
+  struct Interval{double centre,cost;};
+  std::vector<Interval> previous{{start[b],0.}},next;
+  const int size=b?w.h:w.w;
+  next.reserve(size);
+  double at=start[a],radius=0.,omitted=std::numeric_limits<double>::infinity();
+  // Subdivide each interval without excluding any of it. Free lateral
+  // motion across a full cell at every section can otherwise erase the
+  // small detour that distinguishes a mirrored location after a gap.
+  constexpr int slices=3;
+  const double half=.5*w.res/slices;
+  for(int k=1;k<parts;++k){
+    const double x=std::lerp(start[a],end[a],double(k)/parts);
+    const int line=int(std::floor((x-w.origin[a])/w.res));
+    const double coordinate=w.origin[a]+(line+.5)*w.res;
+    const double step=coordinate-at;
+    next.clear();
+    for(int piece=0;piece<size*slices;++piece){
+      const int row=piece/slices;
+      const int i=a?w.index(row,line):w.index(line,row);
+      if(i<0) return grid;
+      if(w.terrain[i].blocked && w.terrain[w.terrain.size()-1-i].blocked) continue;
+      const double y=w.origin[b]+(piece+.5)*w.res/slices;
+      const double tail=std::hypot(end[a]-coordinate,std::max(0.,std::abs(end[b]-y)-half));
+      const double direct=std::hypot(coordinate-start[a],std::max(0.,std::abs(start[b]-y)-half));
+      if(direct+tail>budget){omitted=std::min(omitted,direct+tail);continue;}
+      double cost=std::numeric_limits<double>::infinity();
+      for(const auto& before:previous){
+        const double gap=std::max(0.,std::abs(y-before.centre)-radius-half);
+        cost=std::min(cost,before.cost+std::sqrt(step*step+gap*gap));
+      }
+      if(cost+tail>budget) omitted=std::min(omitted,cost+tail);
+      else next.push_back({y,cost});
+    }
+    previous.swap(next);
+    at=coordinate;radius=half;
+    if(previous.empty()) break;
+  }
+  // Include lower bounds on discarded paths, even when all paths
+  // exceed the budget. An unknown or disconnected map proves nothing.
+  double best=omitted;
+  for(const auto& last:previous)
+    best=std::min(best,last.cost+std::hypot(end[a]-at,std::max(0.,std::abs(end[b]-last.centre)-radius)));
+  return std::isfinite(best)?std::max(grid,best-1.e-8):grid;
+}
+
 SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,bool use_cuda,
                                 int side,const std::optional<Pose>& previous,
-                                const std::optional<HeadingWindow>& heading,Reach reach) const {
+                                const std::optional<HeadingWindow>& heading,Reach reach,
+                                bool audit_scores) const {
   using Voxel=Correlation::Voxel;
   SearchResult out;
   auto t=Clock::now();
@@ -371,11 +430,16 @@ SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,boo
   // Preserve additional tolerance for grid uncertainty, drawing changes
   // and imperfect symmetry. The raw drawing is never used to rule out a side.
   const double travel_limit=reach.radius+.35;
+  const auto travel=[&](const V2& xy){
+    return reach.sections && previous?
+        gap_bounds_.sectionLower(world_,previous->xy(),xy,travel_limit):gap_bounds_.lower(world_,xy);
+  };
   const auto allowed=[&](const Pose& p){
     if(world_.clear(p.xy())<.26 || (heading && !heading->includes(p.heading()))) return false;
     if(!previous) return side*p.p.x()>=-.035;
     return (p.xy()-previous->xy()).squaredNorm()<=reach.radius*reach.radius &&
-           (!bounded_gap || gap_bounds_.lower(world_,p.xy())<=travel_limit) &&
+           reach.possibleFromCheck(p.xy()) &&
+           (!bounded_gap || travel(p.xy())<=travel_limit) &&
            (heading || std::abs(wrap(p.heading()-previous->heading()))<=1.65);
   };
   std::vector<Voxel> stations,offsets;
@@ -398,10 +462,16 @@ SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,boo
     }
   }
   Correlation cpu(false);
-  if(use_cuda && !gpu_) gpu_=std::make_unique<Correlation>(true);
+  if(use_cuda && !gpu_) gpu_=std::make_unique<Correlation>(true,&map);
   auto& scorer=use_cuda?*gpu_:cpu;
   const auto scores=scorer.run(map,stations,offsets,headings);
   out.backend=scorer.backend; out.reason=scorer.reason;
+  if(audit_scores){
+    if(out.backend!="cuda") throw std::runtime_error("CUDA audit unavailable: "+out.reason);
+    if(scores!=cpu.run(map,stations,offsets,headings))
+      throw std::runtime_error("CPU and CUDA candidate scores differ");
+    out.backend="cuda-checked";
+  }
   out.hypotheses=int(scores.size());
   out.search_ms=1e3*elapsed(t);
   t=Clock::now();
@@ -585,7 +655,7 @@ SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,boo
     if(previous && heading && reach.reject_twin){
       const auto base=out.best.pose*base_to_sensor.inverse();
       if(bounded_gap)
-        out.mirror_travel_m=gap_bounds_.lower(world_,2.*fieldCentre()-base.xy());
+        out.mirror_travel_m=travel(2.*fieldCentre()-base.xy());
       if(reach.admitsTwin(fieldCentre(),*previous,base,*heading) &&
          out.mirror_travel_m<=travel_limit) out.symmetric=true;
     }

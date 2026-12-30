@@ -4,6 +4,10 @@
 
 导航和独立评分器分开运行。正式赛测试、适应性训练都使用传感器模式。以下示例在仓库根目录执行，默认使用 `v2`，每个试验从仿真原定出生区启动。
 
+[接近实车的传感器测试](../../docs/field-trace.md)说明如何在冻结仿真之外叠加逐点扫描、IMU 和编码器误差、传输延迟与断流，如何用同一份原始观测比较去畸变前后，以及如何从训练记录生成独立地图。默认命令不启用这些扰动。
+
+[并行迭代](#并行迭代)使用互相隔离的无界面仿真进程，批次默认使用 CUDA 进行全局定位搜索。[实车日志拟真](../../docs/field-trace.md)需显式传入 `--sensor-profile driver --real-trace 工况`。只传 `--sensor-profile driver` 仍按原配置运行。
+
 ## 环境
 
 沿用仿真所需的 Ubuntu 24.04、ROS 2 Jazzy、Gazebo Harmonic 和 Python 3 环境。新代码用 C++20、Eigen3、OpenCV、nanoflann、nlohmann-json、GTest 和 ROS 消息接口。建图与复评用 NumPy、SciPy、OpenCV、PyYAML、psutil。离线网格间隙复核还要有 `pkg-config`、`libfcl-dev`。默认导航构建不需要 NVIDIA 驱动或 CUDA 工具链。
@@ -24,7 +28,7 @@
 ./tools/nav evaluate survey_all --survey --actor patrol_all --map drawing --cad --stops
 ```
 
-`survey_all` 是含 22 个目标的路线，`patrol_all` 加入动态测试车辆，`--survey` 打开实时地图与关键帧采集。终端会打印独立运行目录和 ROS 域。选刚完成的那一场，将下列 `TRAIN` 替换为该目录。正式测试请保留该目录以及生成的地图版本。在本机 WSLg 下，`run`、`evaluate` 和 `demo` 共用[显卡渲染配置](../../docs/rviz-demo.md#gpu-渲染与-cpu-导航)，默认导航使用 CPU。仅复现旧的 GPU 定位对照时才给 `evaluate` 显式添加 `--cuda`。
+`survey_all` 是含 22 个目标的路线，`patrol_all` 加入动态测试车辆，`--survey` 打开实时地图与关键帧采集。终端会打印独立运行目录和 ROS 域。选刚完成的那一场，将下列 `TRAIN` 替换为该目录。正式测试请保留该目录以及生成的地图版本。在本机 WSLg 下，`run`、`evaluate` 和 `demo` 共用[显卡渲染配置](../../docs/rviz-demo.md#gpu-渲染与-cpu-导航)，默认导航使用 CPU。单场使用 GPU 全局搜索时给 `evaluate` 显式添加 `--cuda`。
 
 ```bash
 TRAIN=.work/runs/训练批次目录/01
@@ -72,6 +76,7 @@ TRAIN=.work/runs/训练批次目录/01
 | --- | --- |
 | `north`、`outer`、`inner`、`south` | 北、南两侧内外洞及往返 |
 | `ramp_north`、`ramp_south` | 坡道洞双向重复 |
+| `south_shoulder` | 在六洞环线西南侧的狭窄停车点与南坡上端之间往返，检查起步观察、折叠回中和单段时限 |
 | `field`、`survey_all`、`survey`、`discrepancy` | 跨场、完整训练、较短训练、图纸误差局部复核 |
 | `terraces` | 从西高台经南侧中央高台到东高台，再经北侧中央高台回西侧和起始区域。比较经过的洞、实测累计升降和用时 |
 | `grade`、`grade_lip`、`angled_grade`、`grade_entry` | 坡上驻车、坡顶、斜向贴边、不同方向进坡 |
@@ -83,9 +88,31 @@ TRAIN=.work/runs/训练批次目录/01
 | `random --cross-field` | 第一个目标在东侧，之后西、东交替。保留相同的开阔和近墙抽样比例，不按预测耗时筛选点对。按原单段超时和失败即停规则执行，与普通随机路线分列 |
 | `obstacle` | `parked`、`crossing`、`oncoming`、`stop`、`reverse`、`fast`、`weave`、`traffic` |
 | `obstacle` 分段速度 | `restart` 中途停车再起步，`reversal` 横穿后折返，`cut_in` 从侧面切入后转向，`junction` 两车异向交汇。分段时间以动作下发为零点，停车时段不下发非零速度 |
+| `side_stop` 靠近并驶离 | `adjacent` 邻车停放，`occupied` 原目标被车占据，`pull_out_early`、`pull_out`、`pull_out_mid`、`pull_out_late`、`pull_out_turn`、`pull_out_finish` 分别在首个动作发出后 1.60、2.35、3.20、4.40、5.60、6.80 秒起步横穿。速度和运动持续时间相同。触发遵循预设时间，主车的实际阶段看日志 |
+| `survey_all`、`field` 带车 | `patrol_all` 放置两辆短程移动车和一辆停车，`rematch` 改换初始位置，一车横穿、两车停放 |
 | `detour` | `queue` 堵入口，`in_lane` 堵洞内，`joining` 从侧面汇入。省略障碍参数可测空场 |
 
-测试车使用独立的 Gazebo 验证车辆和定时速度脚本，导航看不到它们的里程计或控制话题。故障注入只在独立试验中开启，按导航自身阶段截断 `lidar`、`imu`、`joints` 或 `gimbal` 单一输入。`DRIVE` 表示行驶时，`CROSS` 表示过洞时。恢复后继续同一个动作。每场使用独立 ROS 域和 Gazebo 分区，多个试验通过 `.work/simulation.lock` 串行执行。
+测试车使用独立的 Gazebo 验证车辆和定时速度脚本，导航看不到它们的里程计或控制话题。故障注入只在独立试验中开启，按导航自身阶段截断 `lidar`、`imu`、`joints` 或 `gimbal` 单一输入。`DRIVE` 表示行驶时，`CROSS` 表示过洞时。恢复后继续同一个动作。每场使用独立 ROS 域和 Gazebo 分区。普通试验和不同批次通过 `.work/simulation.lock` 互斥，同一批次内可并行。
+
+## 并行迭代
+
+[复现 V214 固定三场与换种子三场](../../docs/RMUC2027-V214.md#reproduce)需要三张指定的训练地图。测试使用一台主车和五台定时运动的障碍车，验收时查看 `full_verified`。检查 `passed` 能确认合格目标数量，仍需检查车体重叠、驱动链路和过洞净空。
+
+
+下例在同一张训练图上跑两套独立的 Gazebo、传感器和导航。每套都从原出生区启动。指定 `--review` 时，批次会额外作完整三维、关节和通过性复核，任一场未通过即返回非零状态。日志、耗时与复盘入口见打印的批次目录。
+
+```bash
+./tools/nav batch -j 2 --review \
+  --case 'ordinary=--sensor-profile driver --sensor-seed 205' \
+  --case 'pressure=--sensor-profile stress --sensor-seed 413' \
+  -- six_gate --map updated --drive-delay-ms 16 --drive-estimate-ms 15
+```
+
+单场和多场都可以并行复核。输出按试验路径排序。批次可用 `--review-jobs` 单独指定复核并发数，空闲进程按姿态分摊三维网格距离计算。每个批次只执行所列场次，默认请求 CUDA。查 `batch.json` 的 `search_backend` 和 `search_fallback` 确认是否启用，`--cpu` 可显式关闭。普通单场仍用 `evaluate ... --cuda` 选择后端。
+
+```bash
+./tools/nav report "$RUN1" "$RUN2" --full --review -j 2 --output .work/paired-review
+```
 
 ## 读结果
 
@@ -107,6 +134,7 @@ RUN=.work/runs/正式测试目录/01
 - `trial.json` 保存版本、摘要、运行参数和分段结果。`runs.csv`、`legs.csv` 分列成功到达、严格停稳、超时、中止和未运行。协议每段最多 25 秒仿真时间、90 秒墙钟时间，动作结束后观察 0.8 秒，最后 0.3 秒至少 10 个采样且峰值速度小于 0.05 m/s，最终距离不超过 0.30 米。另报厘米级误差，不把协议容差当成定位精度。
 - 新导航的 `time_*_s` 将每段动作时间拆分成互斥区间。`view` 包括观察和等待视野，`wait` 包括等待重规划、让行与绕行决策，`align`、`fold`、`cross`、`raise` 对应洞口四阶段，`narrow` 包括竖立狭口的定向和穿越，`dock` 包括调头和定向停靠，`settle` 表示到点后等待停稳。首次状态前和消息间隔超过 0.15 秒的区间归入 `unknown`。阶段切换即发状态，阶段内部的原因变化可能滞后约 0.1 秒。分解不含动作后的观察窗口，不参与验收判定。
 - `xy_rmse_cm` 沿用旧流程的事后 TF 查询，tf2 可能跨过断流时间插值。`live_xy_rmse_cm` 只计入有真实发布且相邻广播间隔不超过 60 毫秒或时间戳完全重合的样本。结合 `live_rate`、停止延时、制动位移和恢复时间判断断流工况。
+- `--relocalize` 在各目标停车后重新请求定位，保留上次可信位置和连续陀螺仪信息。报告核对每次请求对应的目标、参考采样时差、搜索次数以及全程零平移指令。记录缺失、重复、次序错误或有平移时，`relocalization_verified` 为假。另列最长确认时间和最大的平面误差、航向误差，不能用行驶段的平均误差代替。
 - `runs.csv` 中的 `wall_watchdog_stops` 是墙钟看门狗触发停车的次数。同一次中断连续发零只计一次。`max_control_gap_ms` 记录活动时控制循环的最大墙钟间隔。超过 400 毫秒时，检查 `nav.log` 中带仿真时间的 `wall watchdog` 警告和同期速度指令。表格采用最后一条已记录的状态，旧日志无字段时留空。两项均不改变验收。
 - `passages.csv` 分别记录短横梁和整段双侧矮墙。车身越界时间由独立位置与外形推算，检查收起和抬起的先后、全程锁定、朝向、投影宽度、数据间隔。未确认的样本保持未确认。
 - 在同一张表中，`align_to_fold_s` 和 `fold_to_cross_s` 分开统计最后一次连续对准与折叠等待。`fold_initial_estimate_m`、`fold_peak_estimate_m` 是导航端估计的横向绝对偏差。`fold_pretrim_lateral_drift_m` 是独立评分轨迹在洞口横向的最大位移，起点为进入折叠的时刻，终点为首次主动修正，未修正时取开始穿越的时刻。区间长度见 `fold_pretrim_s`。重复穿过同一洞口、阶段记录断开或评分轨迹缺失时会留空相应指标。这些诊断项不改变验收结果。
@@ -116,7 +144,8 @@ RUN=.work/runs/正式测试目录/01
 - `clearance.json` 中的 `requested_perimeter` 对原路线逐点检查，也包括未执行的目标。按指定航向将水平底盘和固定车轮的轮廓投影到四面场地外墙，负值表示轮廓越过墙内表面。正值不能排除与场内结构的干涉。它只用于事后诊断，和含云台及俯仰的实测车身间隙、动作成败分开。
 - `coverage` 默认只在最大连通区抽取点对，分别测试时间与距离目标。`--continuous` 使用连续位置和朝向。`--near-walls` 的数字是每个近墙栅格的次数，主连通区的可接纳姿态须可进可出。拒绝和孤立单列，不能用这个通过率表示全场可行驶面积或闭环成功率。规划器输出的时间是估计值。实际耗时看同版本、同地图的闭环对照。
 - `profiles` 固定姿态和地图，对比同一规划器启用和关闭坡度附加代价的路线。每组 12 个区域内点对和 4 个跨区点对，输出逐条 `profiles.csv` 和汇总 `profiles.json`。跨地图时保持抽样地图不变。`level_graph` 表示在低坡度栅格与等高通道组成的子图中连通。离线高度来自先验，闭环复盘的高度来自独立评分。
-- 用 `python3 evaluation/navigation/compare_profiles.py 旧版本目录 新版本目录` 比较两次 `profiles` 输出中各自的默认策略。只配对地图、抽样和六个起终姿态分量相同的请求。分别统计两版均失败、单边成功、新增和消除的预计超 25 秒路线。预计时长不能替代实测。
+- `coverage` 和 `profiles` 均可在末尾加 `--drive-estimate-ms 15`，使用与该延迟估计对应的陡坡过洞速度曲线。取值为 0 至 40 的整数，默认 0。这个选项只影响规划模型，离线检查不模拟底盘执行。
+- 用 `python3 evaluation/navigation/compare_profiles.py 旧版本目录 新版本目录` 比较两次 `profiles` 输出中各自的默认策略。只配对地图、延迟估计、抽样和六个起终姿态分量相同的请求。旧版未记录的延迟按 0 处理。分别统计两版均失败、单边成功、新增和消除的预计超 25 秒路线。预计时长不能替代实测。
 - `report --review` 在有连续记录时绘制底盘相对高度。定位到轨迹后点击曲线，或聚焦曲线并按左右键逐点查看。`height_excess_m` 是累计升降量减去净高差的绝对值，4.8 cm 的反向变化才确认一次转折。它也包括无法绕开的起伏。`profiled_legs` 给出有有效记录的段数，断档和未执行段不以零计。
 - `paired` 对同一组起终点比较两种目标，仅统计双方都成功且动作检查通过的点对。耗时之差在 25 毫秒以内计为持平。查看 `slower_total_extra_s` 和 `worst` 可定位时间目标反而较慢的情况。连续模式还报告获得或失去全程回转空间的点对数，以及较慢点对中有多少保留了更多回转空间。
 - `time_by_passages` 将时间目标的路线按折叠过洞次数和直立穿隙次数分组。每组列出模型耗时中位数、95 分位、最大值和最慢点对的起终姿态。分位数按升序取向上取整的名次。`over_budget` 为模型耗时超过旧版协议单段时限的点对数，供闭环压力测试选点。模型未覆盖所有对正、视野等待和避障时间，规划连通也不保证按时停稳。
@@ -126,7 +155,7 @@ RUN=.work/runs/正式测试目录/01
 
 ```bash
 ./tools/nav build-cuda
-./tools/nav replay "$RUN" --map updated --backend both --samples 64 --tilt --side 0
+./tools/nav replay "$RUN" --map updated --backend cuda --samples 64 --tilt --side 0
 ./tools/nav bootstrap "$RUN" --map updated --west southwest home --east east southeast \
     --cuda --unknown-side --output .work/start.json
 ./tools/nav bootstrap "$RUN" --map updated --all-stops --cuda --output .work/unhinted.json
@@ -134,6 +163,15 @@ RUN=.work/runs/正式测试目录/01
 ```
 
 需要支持 NVPTX 的 Clang 和本机 NVIDIA 驱动。正常构建时已探测支持情况，闭环的 `--cuda` 选项会预热并报告实际后端。`build-cuda` 用于构建独立检索工具。CPU 与 CUDA 使用同一评分和精配准。记录首次加载与热启动耗时。
+
+已有多份原始记录时，可以跳过重新启动世界的等待。下面的 `RUN_A` 等指各次评估打印的试验目录。第一条需要分别带 `--record` 或 `--timed` 采集，第二条要求 `--sensor-profile driver --real-trace normal --relocalize --record` 产生的紧凑记录。
+
+```bash
+./tools/nav retrack "$RUN_A" "$RUN_B" --map recorded -j 2 --output .work/continuous.json
+./tools/nav retrack "$RESET_A" "$RESET_B" --map recorded --restarts -j 2 --output .work/resets.json
+```
+
+多记录、`-j` 或 `--map recorded` 启用批量回放，默认最多并发 3 份，每份都要求实际 CUDA 搜索。程序校验原始记录、地图和估计器摘要，按命令行顺序输出。若当前地图链接已经变更，`recorded` 会拒绝使用不同的图。显式指定另一张训练图可以测试跨图泛化。回放只复现已有观测，不能验证新的避障、制动或云台指令会怎样改变运动。
 
 `replay` 独立处理每帧，不沿用上一帧解。`--side 0` 刻意移除半场先验，检查对称拒绝。`--side -1` 和 `--side 1` 只用于预先指定半场的片段，可用 `--legs` 选取完整路段。`--tilt` 读取观测估计的竖直方向。`--occlude` 可裁去部分视野。要检查开局时原始比力估计竖直方向的过程，可对 `--stops` 留下的独立停车窗口运行 `bootstrap`。上例按 `field` 路线预先指定各目标的半场。切换路线后使用 `--west` 和 `--east` 传对应目标名。
 

@@ -79,11 +79,15 @@ def main():
     parser.add_argument("map", type=Path)
     parser.add_argument("--sample-map", type=Path, help="use the same drawing to sample across priors")
     parser.add_argument("--seed", type=int, default=202761)
+    parser.add_argument("--drive-estimate-ms", type=int, default=0, metavar="N",
+                        help="extra steering latency used by both route estimates (0 to 40 ms)")
     parser.add_argument("--sets", type=int, default=32, help="12 regional + 4 cross-field pairs per set")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     if args.sets < 1 or args.seed < 0:
         parser.error("sets must be positive and seed nonnegative")
+    if not 0 <= args.drive_estimate_ms <= 40:
+        parser.error("drive estimate must be in [0, 40] ms")
     source = args.sample_map or args.map
     queries = list(requests(source, args.seed, args.sets))
     binary = Path(os.environ["NAV_BIN"])/"sentry_coverage"
@@ -91,12 +95,14 @@ def main():
     if any(digest(args.map/name) != expected for name, expected in meta["assets"].items()):
         parser.error("invalid prior assets")
     payload = "".join(" ".join(str(q[key]) for key in FIELDS)+"\n" for q in queries)
-    raw = subprocess.run([binary, args.map, "--profiles"], input=payload, text=True,
+    raw = subprocess.run([binary, args.map, "--profiles", "--drive-estimate-ms",
+                          str(args.drive_estimate_ms)], input=payload, text=True,
                          stdout=subprocess.PIPE, check=True)
     rows = [compare(query, json.loads(line)) for query, line in
             zip(queries, raw.stdout.splitlines(), strict=True)]
     stats = summarize(rows)
     stats.update(seed=args.seed, sets=args.sets, prominence_m=PROMINENCE_M,
+                 drive_estimate_ms=args.drive_estimate_ms,
                  planner_sha256=digest(binary), terrain_sha256=digest(args.map/"terrain.json"),
                  sample_sha256=digest(source/"terrain.json"),
                  queries_sha256=hashlib.sha256(payload.encode()).hexdigest())

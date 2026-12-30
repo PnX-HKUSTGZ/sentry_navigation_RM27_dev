@@ -6,7 +6,7 @@ source "$root/simulation/profile.bash"
 unset AMENT_PREFIX_PATH COLCON_PREFIX_PATH CMAKE_PREFIX_PATH PYTHONPATH LD_LIBRARY_PATH
 unset GZ_SIM_RESOURCE_PATH GZ_SIM_SYSTEM_PLUGIN_PATH
 case "${1:-}" in
-  demo|run|evaluate|drive-test) ;;  # WSLg offscreen Gazebo needs the XWayland display.
+  demo|run|evaluate|batch|drive-test) ;;  # WSLg offscreen Gazebo needs the XWayland display.
   *) unset DISPLAY WAYLAND_DISPLAY ;;
 esac
 unset ROS_STATIC_PEERS ROS_DISCOVERY_SERVER FASTDDS_DEFAULT_PROFILES_FILE FASTRTPS_DEFAULT_PROFILES_FILE
@@ -33,6 +33,12 @@ case "$action" in
             exec python3 evaluation/navigation/envelope.py "$@";;
   audit) exec python3 evaluation/navigation/map_score.py "$@";;
   hinge) exec python3 evaluation/navigation/hinge.py "$@";;
+  roof-tolerance)
+    prepare_clearance_kernel
+    exec python3 -m evaluation.transfer.tolerance "$@";;
+  roof-study)
+    prepare_clearance_kernel
+    exec python3 evaluation/transfer/roof.py "$@";;
   clearance)
     prepare_clearance_kernel
     exec python3 evaluation/navigation/clearance.py "$@";;
@@ -52,8 +58,8 @@ case "$action" in
     python3 tools/terrain.py "$RM27_BASE" .work/map
     python3 tools/terrain.py "$RM27_BASE" .work/coarse --coarse
     exit 0;;
-  demo|test|inspect|run|evaluate|drive-test|adapt|online|replay|occlusion|retrack|bootstrap|stress|coverage|profiles|report|tracks) ;;
-  *) echo "tools/nav {demo,build,compile,build-cuda,check,test,drawing,inspect,run,evaluate,drive-test,adapt,online,audit,replay,occlusion,retrack,bootstrap,stress,coverage,profiles,report,tracks,clearance,hinge,envelope}"
+  demo|test|inspect|run|evaluate|batch|drive-test|adapt|online|replay|occlusion|retrack|bootstrap|stress|coverage|profiles|report|tracks) ;;
+  *) echo "tools/nav {demo,build,compile,build-cuda,check,test,drawing,inspect,run,evaluate,batch,drive-test,adapt,online,audit,replay,occlusion,retrack,bootstrap,stress,coverage,profiles,report,tracks,clearance,roof-study,roof-tolerance,hinge,envelope}"
      if [[ "$action" == help ]]; then exit 0; fi
      exit 2;;
 esac
@@ -62,6 +68,9 @@ rm27_configure_transport
 source "$root/install/local_setup.bash"
 export NAV_BIN="$root/install/sentry_navigation/lib/sentry_navigation"
 case "$action" in
+  batch)
+    ./simulation/sim check >/dev/null
+    exec python3 evaluation/navigation/batch.py "$@";;
   demo)
     if [[ " $* " == *" --record "* ]]; then
       mkdir -p .work/flow
