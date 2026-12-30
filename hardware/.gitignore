@@ -1,0 +1,15 @@
+/install/
+/log/
+/build/
+/.work/
+/maps/
+/reports/
+__pycache__/
+*.pyc
+.pytest_cache/
+/dist/
+/src/point_lio/Log/
+*.pcd
+*.npz
+# C++ bindings, not a crash dump
+!/src/sentry_real/core/

@@ -2,7 +2,7 @@
 
 PnX 哨兵导航 RM27 赛季开发仓（ROS 2 Jazzy / Livox MID360 / Gazebo Harmonic）
 
-本仓库沿用 [RM27 旧导航工程](https://github.com/PnX-HKUSTGZ/sentry_navgation_RM27) 的仿真场地、机器人模型和传感器接口。定位、感知、规划与控制由 [sentry_navigation](src/sentry_navigation) 实现，通过 `/navigate_to_pose` 接收目标点。当前支持 RMUC 2027 仿真，实车接口尚未接入。
+本仓库沿用 [RM27 旧导航工程](https://github.com/PnX-HKUSTGZ/sentry_navgation_RM27) 的仿真场地、机器人模型和传感器接口。定位、感知、规划与控制由 [sentry_navigation](src/sentry_navigation) 实现，通过 `/navigate_to_pose` 接收目标点。该接口用于 RMUC 2027 仿真。车载电脑使用独立的 [实车工作区](hardware/README.md)，支持 [手控 SLAM 建图](hardware/SLAM.md)、重定位和固定朝向选点导航。
 
 **当前版本 · V214**　[版本与实测结果](docs/RMUC2027-V214.md) · [复现六洞测试](docs/RMUC2027-V214.md#reproduce) · [传感器拟真](docs/field-trace.md) · [快速开始](#start)
 
@@ -45,6 +45,7 @@ V214 增加逐点去畸变、路口让行与退让、贴边停车检查。主车
     ├── docs/                       # 环境、使用说明和演示视频
     ├── evaluation/navigation/      # 建图评测、环线、多车和录屏
     ├── evaluation/transfer/        # 拟真输入摘要、V214 结果和净空分析
+    ├── hardware/                   # MID360、Point-LIO、手控 SLAM 和实车 RViz
     ├── launch/                     # Gazebo 启动文件
     ├── maps/                       # RMUC 2027 示例训练地图
     ├── simulation/                 # 仿真版本、构建和接口检查
@@ -59,6 +60,8 @@ V214 增加逐点去畸变、路口让行与退让、贴边停车检查。主车
 <a id="start"></a>
 
 ## 2. Quick Start
+
+实车请直接看 [2.3.5 手控建图与实车导航](#hardware)，无需下载或构建 Gazebo 场地。
 
 ### 2.1 Setup Environment
 
@@ -151,6 +154,29 @@ TRAIN=.work/runs/训练批次目录/01
 ```
 
 `updated` 随本地建图结果变化。[原批次复现说明](docs/RMUC2027-V214.md#reproduce)提供固定训练地图和六组命令参数。
+
+<a id="hardware"></a>
+
+#### 2.3.5 手控建图与实车导航
+
+先按[车载部署说明](hardware/README.md)安装依赖。完整仓库可以直接编译，或用 `cd hardware && ./slam package` 生成独立源码包。单独拷贝 `hardware/` 会缺少 V214 共享源码。
+
+```bash
+cd hardware
+JOBS=2 ./slam build --cpu
+./slam check
+./slam test
+```
+
+接车前核对雷达 IP、安装外参和云台锁定状态。以下示例假设驱动和 Point-LIO 尚未启动。按[手控建图说明](hardware/SLAM.md)手动巡场，回到起点慢转，停车保存并关闭建图窗口。每次新建地图使用不同名称。
+
+```bash
+./slam map hall_01 --lite --keep
+./slam check hall_01
+./real nav hall_01 --lite
+```
+
+实车版共用 V214 的全局搜索、点面配准和地形规划。Point-LIO 提供已去畸变的同步帧。定位后手动对齐车身、锁向、选点，再预览路径。**建图和默认预览均不发布速度。** 实车只支持固定朝向平移，未启用自动旋转或收折过低洞。仿真数据不能作为实车精度或制动验收结果。详见[接口与限制](hardware/docs/integration.md)和[离线验证](hardware/docs/validation.md)。
 
 ### 2.4 Launch Arguments
 

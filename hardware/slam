@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Standalone real SLAM workflow. Keep ./real and the original launch intact.
+set -eo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+case "$1" in
+  help|-h|--help|"")
+    cat <<'HELP'
+./slam build [--cpu]                      编译实车工作区和回环面板
+./slam demo [--rate 2]                    在 RViz 演示合成测站，不连接设备
+./slam check [NAME] [--field]             本机检查，转交 ./real check
+./slam test [--sensors]                   隔离测试，不连接硬件
+./slam map NAME [--lite] [--keep]          手控建图，只读取实车数据
+  --external-driver                       复用已启动的 MID360 驱动
+  --external-frames                       仅监听已运行的 Point-LIO
+  --no-rviz                               无窗口，停稳后按 Ctrl+C 保存
+./slam finish NAME [--keep]               用完整关键帧离线重试
+./slam replay NAME [--rate 2]             回放 --keep 留下的关键帧
+
+./slam package                            从本工作区生成独立源码包
+
+平地静止启动。新建 maps/NAME，绝不覆盖旧地图。操作见 SLAM.md。
+HELP
+    exit 0;;
+  package) exec bash tools/slam/package_slam.sh;;
+  build)
+    shift
+    # CMake probes every PATH entry. Leave Windows drives out on WSL.
+    if [[ -n "${WSL_DISTRO_NAME:-}" ]]; then
+      export PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/[a-z]/' | paste -sd: -)"
+    fi
+    ./real build "$@"
+    source /opt/ros/jazzy/setup.bash
+    export MAKEFLAGS="-j${JOBS:-2}" CMAKE_BUILD_PARALLEL_LEVEL="${JOBS:-2}"
+    exec colcon build --base-paths src --executor sequential --packages-select rm27_slam_rviz \
+      --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON;;
+  check|test|map|finish|replay|demo) ;;
+  *) echo '请查看 ./slam help' >&2; exit 2;;
+esac
+if [[ ! -f install/rm27_slam_rviz/share/rm27_slam_rviz/package.xml ||
+      ! -f install/sentry_real/share/sentry_real/package.xml ]];then
+    echo '请先执行 ./slam build' >&2; exit 1
+fi
+source /opt/ros/jazzy/setup.bash
+source install/local_setup.bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 OMP_THREAD_LIMIT=3
+case "$1" in
+  check)
+    shift
+    /usr/bin/python3 tools/slam/check_slam.py
+    exec /usr/bin/python3 tools/check.py "$@";;
+  test)
+    unset ROS_STATIC_PEERS ROS_DISCOVERY_SERVER
+    export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=$((150+$$%44))
+    export ROS_LOG_DIR="$PWD/.work/test_logs"
+    mkdir -p "$ROS_LOG_DIR"
+    QT_QPA_PLATFORM=offscreen build/rm27_slam_rviz/slam_panel_test
+    shift
+    exec /usr/bin/python3 tools/slam/field_test.py "$@";;
+  demo)
+    shift
+    exec /usr/bin/python3 tools/slam/slam_replay.py --demo "$@";;
+  replay)
+    shift
+    exec /usr/bin/python3 tools/slam/slam_replay.py "$@";;
+esac
+mkdir -p .work
+exec 9>.work/real.lock
+flock -n 9 || { echo '此目录已有一个建图或导航会话' >&2; exit 1; }
+exec /usr/bin/python3 tools/slam/slam_field.py "$@"

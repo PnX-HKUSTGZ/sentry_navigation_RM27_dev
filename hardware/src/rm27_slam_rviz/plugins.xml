@@ -1,0 +1,5 @@
+<library path="rm27_slam_rviz">
+  <class name="rm27_slam_rviz/Survey" type="rm27_slam_rviz::Survey" base_class_type="rviz_common::Panel">
+    <description>RM27 manual SLAM with geometric revisit verification</description>
+  </class>
+</library>

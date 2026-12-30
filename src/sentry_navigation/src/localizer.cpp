@@ -163,6 +163,9 @@ HorizontalSupport Localizer::horizontalSupport(const Cloud& scan,const Pose& pos
   // patch on a wall can give many inliers while a small yaw change still
   // hides a large translation along the other visible face.
   Eigen::Matrix3d h=Eigen::Matrix3d::Zero();
+  const bool check_arc=world_.mode=="real";
+  std::array<Eigen::Matrix3d,24> bins;
+  if(check_arc) for(auto& x:bins) x.setZero();
   const auto r=pose.q.toRotationMatrix();
   for(const auto& point:scan){
     const V3 d=r*point.cast<double>();
@@ -175,9 +178,26 @@ HorizontalSupport Localizer::horizontalSupport(const Cloud& scan,const Pose& pos
     if(delta.squaredNorm()>.145*.145) continue;
     const V3 j(n.x(),n.y(),d.x()*n.y()-d.y()*n.x());
     const double e=n.dot(delta);
-    h.noalias()+=ref->weight/(1.+e*e/.0025)*(j*j.transpose());
+    if(!check_arc){
+      h.noalias()+=ref->weight/(1.+e*e/.0025)*(j*j.transpose());
+      continue;
+    }
+    const Eigen::Matrix3d term=ref->weight/(1.+e*e/.0025)*(j*j.transpose());
+    h+=term;
+    const int b=(24+int(std::floor(std::atan2(d.y(),d.x())*12./kPi)))%24;
+    bins[b]+=term;
   }
-  return HorizontalSupport::fromGeometry(h,int(scan.size()),yaw_error,world_.res);
+  auto support=HorizontalSupport::fromGeometry(h,int(scan.size()),yaw_error,world_.res);
+  if(check_arc){
+    // Re-evaluate the weakest direction with each 30 degree arc removed.
+    support.after_omission=INFINITY;
+    for(size_t i=0;i<bins.size();++i){
+      const Eigen::Matrix3d reduced=h-bins[i]-bins[(i+1)%bins.size()];
+      const auto remaining=HorizontalSupport::fromGeometry(reduced,0,std::nullopt,0.);
+      support.after_omission=std::min(support.after_omission,remaining.observations);
+    }
+  }
+  return support;
 }
 
 HorizontalSupport HorizontalSupport::fromGeometry(const Eigen::Matrix3d& h,int points,
@@ -403,15 +423,58 @@ double TravelBounds::sectionLower(const World& w,const V2& start,const V2& end,d
   return std::isfinite(best)?std::max(grid,best-1.e-8):grid;
 }
 
+// Two corners can admit the very same measured planes at unrelated
+// bearings. A small difference in reference sampling density then wins
+// the usual score even when there is no visible distinguishing landmark.
+// Demand several independent non-horizontal patches which agree with the
+// winner and geometrically contradict the distant explanation.
+bool Localizer::distinctGeometry(const Cloud& scan,const Pose& best,const Pose& other) const {
+  struct Vote {
+    int samples=0;
+    std::unordered_set<int> tiles;
+    void add(const V3& p){
+      ++samples;
+      const int x=int(std::floor(p.x()/.19)),y=int(std::floor(p.y()/.19));
+      tiles.insert(x+1024*y);
+    }
+  } winner,rival;
+  const auto compare=[&](const V3& point){
+    const auto* plane=world_.volume.near(point);
+    if(!plane) return -1;
+    const V3 error=point-plane->point().cast<double>();
+    const double norm2=error.squaredNorm();
+    const double d=std::abs(error.dot(plane->direction().cast<double>()));
+    if(norm2>.145*.145 || (d>.082 && plane->weight>.2)) return -1;
+    if(norm2<.095*.095 && d<.035 && std::abs(plane->n[2])<.78) return 1;
+    return 0;
+  };
+  const auto a=best.q.toRotationMatrix(),b=other.q.toRotationMatrix();
+  for(const auto& v:scan){
+    const V3 p=v.cast<double>();
+    const int left=compare(best.p+a*p),right=compare(other.p+b*p);
+    if(left==1 && right==-1) winner.add(p);
+    if(left==-1 && right==1) rival.add(p);
+  }
+  return winner.samples>=9 && winner.samples>2*rival.samples &&
+         winner.tiles.size()>=rival.tiles.size()+3;
+}
+
 SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,bool use_cuda,
                                 int side,const std::optional<Pose>& previous,
                                 const std::optional<HeadingWindow>& heading,Reach reach,
                                 bool audit_scores) const {
+  return acquireMounted(raw,mount(joint),kAxle,level,use_cuda,side,previous,heading,reach,audit_scores);
+}
+
+SearchResult Localizer::acquireMounted(const Cloud& raw,const Pose& base_to_sensor,double base_height,
+                                      const Q& level,bool use_cuda,int side,
+                                      const std::optional<Pose>& previous,
+                                      const std::optional<HeadingWindow>& heading,Reach reach,
+                                      bool audit_scores) const {
   using Voxel=Correlation::Voxel;
   SearchResult out;
   auto t=Clock::now();
   const auto& map=world_.volume;
-  const auto base_to_sensor=mount(joint);
   const auto sensor_to_level=Pose{V3::Zero(),level}*base_to_sensor;
   Cloud objects;
   for(const auto& p:raw) {
@@ -449,7 +512,7 @@ SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,boo
     if(previous && (xy-previous->xy()).squaredNorm()>(reach.radius+.45)*(reach.radius+.45)) continue;
     int cell=world_.cell(xy);
     if(cell<0 || world_.clearance[cell]<.21) continue;
-    double z=world_.terrain[cell].z+kAxle;
+    double z=world_.terrain[cell].z+base_height;
     stations.push_back({x,y,int(std::floor((z-map.origin.z())/map.res))});
   }
   if(stations.empty()){out.reason="empty search region";return out;}
@@ -498,7 +561,7 @@ SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,boo
     const auto& v=stations[rank[r]%stations.size()];
     const double angle=begin+(rank[r]/stations.size())*step;
     const V2 xy=map.origin.head<2>()+map.res*V2(v.x+.5,v.y+.5);
-    Pose base{{xy.x(),xy.y(),world_.terrain[world_.cell(xy)].z+kAxle},rz(angle)*level};
+    Pose base{{xy.x(),xy.y(),world_.terrain[world_.cell(xy)].z+base_height},rz(angle)*level};
     bool duplicate=false;
     for(const auto& other:seeds)
       if((xy-other.xy()).norm()<.34 && std::abs(wrap(other.heading()-base.heading()))<.14)
@@ -525,6 +588,7 @@ SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,boo
     // nearly indistinguishable, and a truncated score list may omit a twin.
     // A preference induced by incomplete survey coverage is not evidence of
     // field side. A known side or recent trusted pose breaks that symmetry.
+    const bool field_boot=world_.mode=="real" && !previous && !heading && !side;
     if(!previous && !side && !heading){
       const auto& candidate=matches.front().pose;
       const V2 centre=fieldCentre();
@@ -535,7 +599,10 @@ SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,boo
       if(opposite.valid()) {
         matches.push_back(opposite);
         out.symmetric=opposite.inliers>.57 && opposite.quality>.42 &&
-                      opposite.quality>matches.front().quality-.20;
+                      opposite.quality>matches.front().quality-.20 &&
+                      (!field_boot || !distinctGeometry(features,matches.front().pose,opposite.pose));
+        if(field_boot) std::sort(matches.begin(),matches.end(),
+            [](const Match& a,const Match& b){return a.quality>b.quality;});
       }
     }
     // Compare competing hypotheses on exactly the same sample and metric.
@@ -544,10 +611,11 @@ SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,boo
                       world_.mode=="adapted";
     const bool boot_probe=!previous && !heading && side && world_.mode=="adapted" &&
                           dense.size()>=500;
+    const bool check_landmarks=field_boot && !out.symmetric;
     std::vector<Match> competitors;
     auto remember=[&](const Match& item){
       out.alternative=std::max(out.alternative,item.quality);
-      if(guided || boot_probe) competitors.push_back(item);
+      if(guided || boot_probe || check_landmarks) competitors.push_back(item);
     };
     out.best=align(dense,matches.front().pose,false);
     if(!out.best.valid() || !allowed(out.best.pose*base_to_sensor.inverse())) out.best=matches.front();
@@ -556,11 +624,11 @@ SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,boo
         const auto runner=align(dense,m.pose,false);
         // Distinct coarse peaks occasionally converge to the same physical
         // pose on a denser cloud. Count only a separate final basin.
-        if(!previous && !heading && side && runner.valid() &&
+        if(!previous && !heading && (side || check_landmarks) && runner.valid() &&
            (runner.pose.p-out.best.pose.p).norm()<=(coarse()?.105:.065) &&
            runner.pose.q.angularDistance(out.best.pose.q)<(coarse()?.055:.035)) continue;
         remember(runner.valid()?runner:m);
-        if((!guided && !boot_probe) || m.quality<out.best.quality-.12) break;
+        if((!guided && !boot_probe && !check_landmarks) || m.quality<out.best.quality-.12) break;
       }
     // Mostly horizontal returns can hide a lateral local optimum. Probe the
     // nearby basins only during acquisition, never in the 10 Hz tracking loop.
@@ -702,7 +770,26 @@ SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,boo
       out.underconstrained=out.horizontal_support<minimum || evidence.inconsistent;
       if(out.underconstrained) out.reason="insufficient independent lateral support";
     }
-    if(!previous && !heading && side && out.best.valid()){
+    if(check_landmarks && out.best.valid()){
+      const auto info=horizontalSupport(dense,out.best.pose,std::nullopt);
+      out.horizontal_support=info.observations;
+      // The score varies as map voxels are sampled along a blank wall,
+      // even at identical point-to-plane error. Require evidence in both
+      // horizontal directions after marginalizing the unobserved yaw.
+      // A very weak normalized fit can gather several apparent lateral
+      // constraints from noisy normals on the same large plane. As the
+      // weakest eigenvalue vanishes require the equivalent of three
+      // well-measured patches instead of just one.
+      const double minimum=4.+8.*std::clamp(1.-out.best.weak_direction/.020,0.,1.);
+      if(info.observations<minimum){
+        out.underconstrained=true;
+        out.reason="insufficient independent lateral support";
+      } else if(info.after_omission<2. && out.best.quality<.78){
+        out.underconstrained=true;
+        out.reason="lateral constraint depends on a single bearing";
+      }
+    }
+    if(!previous && !heading && (side || check_landmarks) && out.best.valid()){
       out.support=same_view?initial_view:visibility(raw,out.best.pose);
       out.separation=out.support.separation();
       // A single wall seen through a narrow opening can also provide
@@ -718,6 +805,19 @@ SearchResult Localizer::acquire(const Cloud& raw,double joint,const Q& level,boo
         out.reason="map predicts an earlier wall return";
       } else if(!out.underconstrained && !out.distinct_faces && out.best.quality<=out.alternative+out.separation){
         out.reason="insufficient separation at observed bearings";
+      }
+    }
+    if(check_landmarks && out.confident()){
+      for(const auto& rival:competitors){
+        if(!rival.valid() || rival.quality<out.best.quality-.14 ||
+           rival.inliers<out.best.inliers-.115) continue;
+        if((out.best.pose.p-rival.pose.p).norm()<.52 &&
+           out.best.pose.q.angularDistance(rival.pose.q)<.19) continue;
+        if(!distinctGeometry(dense,out.best.pose,rival.pose)){
+          out.underconstrained=true;
+          out.reason="repeated geometry without distinguishing landmarks";
+          break;
+        }
       }
     }
     if(out.symmetric) out.reason="unresolved field symmetry";

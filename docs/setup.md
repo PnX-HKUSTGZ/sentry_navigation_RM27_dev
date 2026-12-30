@@ -2,6 +2,8 @@
 
 [返回首页](../README.md) · [仿真接口](../simulation/README.md) · [训练与评测](../evaluation/navigation/README.md)
 
+本页用于仿真。车载电脑可直接按[实车部署说明](../hardware/README.md)构建导航与手控 SLAM。
+
 以下命令在仓库根目录的 Bash 终端执行。已验证环境为 Ubuntu 24.04 amd64、ROS 2 Jazzy、Gazebo Harmonic、Python 3.12 和 GCC 13。WSL2 下建议把工程放在 Linux 主目录。图形演示使用 X11 或 WSLg，无界面评测无需打开 RViz。
 
 ## 1. 安装依赖

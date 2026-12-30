@@ -1,0 +1,108 @@
+Panels:
+  - Class: rm27_slam_rviz/Survey
+    Name: RM27 SLAM
+Visualization Manager:
+  Class: ""
+  Enabled: true
+  Name: root
+  Global Options:
+    Background Color: 19; 33; 47
+    Fixed Frame: map
+    Frame Rate: 12
+  Displays:
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Ground preview
+      Enabled: true
+      Style: Flat Squares
+      Size (m): 0.1
+      Color Transformer: FlatColor
+      Color: 47; 85; 110
+      Alpha: 0.94
+      Topic:
+        Value: /manual_slam/floor
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Accumulated returns
+      Enabled: true
+      Style: Points
+      Size (Pixels): 2
+      Color Transformer: Intensity
+      Channel Name: z
+      Autocompute Intensity Bounds: false
+      Min Intensity: 0.0
+      Max Intensity: 0.8
+      Use rainbow: false
+      Min Color: 32; 158; 171
+      Max Color: 228; 201; 144
+      Alpha: 0.85
+      Topic:
+        Value: /cloud_registered
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Current scan
+      Enabled: true
+      Style: Points
+      Size (Pixels): 2
+      Color Transformer: FlatColor
+      Color: 255; 255; 255
+      Topic:
+        Value: /manual_slam/scan
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 1
+    - Class: rviz_default_plugins/Path
+      Name: Survey path
+      Enabled: true
+      Color: 255; 155; 57
+      Line Style: Billboards
+      Line Width: 0.052
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0.045
+      Topic:
+        Value: /manual_slam/path
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Stations and loops
+      Enabled: true
+      Topic:
+        Value: /manual_slam/markers
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Measure
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 18
+      Name: Survey
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.03
+      Near Clip Distance: 0.01
+      Pitch: 1.5707
+      Yaw: 4.712389
+      Target Frame: <Fixed Frame>
+Window Geometry:
+  Height: 910
+  Width: 1440
+  Hide Left Dock: false
+  Hide Right Dock: true
+  X: 12
+  Y: 12

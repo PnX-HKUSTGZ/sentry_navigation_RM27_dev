@@ -1,0 +1,8 @@
+<library path="sentry_real_rviz">
+  <class name="sentry_real_rviz/Controls" type="sentry_real_rviz::Controls" base_class_type="rviz_common::Panel">
+    <description>RM27 mapping, alignment, localization and fixed heading navigation</description>
+  </class>
+  <class name="sentry_real_rviz/Goal" type="sentry_real_rviz::Goal" base_class_type="rviz_common::Tool">
+    <description>Click a location on the map without changing the vehicle heading</description>
+  </class>
+</library>

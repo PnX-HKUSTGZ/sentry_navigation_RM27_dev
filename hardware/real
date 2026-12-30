@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+export LANG="${LANG:-C.UTF-8}"
+
+helptext() {
+  cat <<'HELP'
+./real build [--gui-test] [--cpu]      # 低内存编译可在前面加 JOBS=1
+./real check [NAME] [--field]          # 仅检查本机，可选地图与现场网卡
+./real report                          # 查看最近一次现场运行摘要
+./real test                            # 算法和 ROS 回归，不连接实车
+./real test-sensors [--loop]           # 合成 MID360 和 IMU，运行实际 Point-LIO
+./real test-stack [--lite]             # 本机隔离启动 RViz、前端和工作站并测量资源
+./real test-gui [--rolling]            # 需图形桌面，先 build --gui-test
+./real map NAME [--lite] [--external-driver]
+./real nav NAME [--lite] [--drive] [--external-driver] [--cpu]
+
+地图放在 maps/NAME 下。建图全程手控，导航默认只预览。
+--drive 才会启用速度出口，停稳锁向、选点并发送目标后才能行驶。
+--external-driver 复用正在运行的 Livox 驱动。
+HELP
+}
+
+case "${1:-}" in
+  help|-h|--help|"") helptext; exit 0;;
+  report) exec /usr/bin/python3 src/sentry_real/real_nav/report.py "$PWD/reports";;
+esac
+if [[ ! -r /opt/ros/jazzy/setup.bash ]]; then
+  echo "需要 Ubuntu 24.04 与 ROS 2 Jazzy。依赖安装清单见 README.md" >&2
+  exit 1
+fi
+source /opt/ros/jazzy/setup.bash
+export OPENBLAS_NUM_THREADS=1 OMP_THREAD_LIMIT=3 OMP_NUM_THREADS=2
+case "$1" in
+  build)
+    if [[ -n "${WSL_DISTRO_NAME:-}" ]]; then
+      export PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/[a-z]/' | paste -sd: -)"
+    fi
+    gui=OFF
+    gpu=ON
+    shift
+    for opt in "$@"; do
+      case "$opt" in
+        --gui-test) gui=ON;;
+        --cpu) gpu=OFF;;
+        *) helptext; exit 2;;
+      esac
+    done
+    export MAKEFLAGS="-j${JOBS:-2}" CMAKE_BUILD_PARALLEL_LEVEL="${JOBS:-2}"
+    exec colcon build --base-paths src --packages-up-to sentry_real --executor sequential \
+      --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DREAL_GUI_TEST="$gui" \
+      -DENABLE_CUDA_SEARCH="$gpu" --no-warn-unused-cli;;
+  nav|map|test|test-gui|test-stack|test-sensors|check) ;;
+  *) helptext; exit 2;;
+esac
+
+if [[ ! -f install/sentry_real/share/sentry_real/package.xml ]];then
+  echo "请先运行 ./real build" >&2; exit 1
+fi
+source install/local_setup.bash
+case "$1" in
+  test|test-gui|test-stack|test-sensors)
+    unset ROS_STATIC_PEERS ROS_DISCOVERY_SERVER
+    export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=$((150+$$%44))
+    export ROS_LOG_DIR="$PWD/.work/test_logs"
+    mkdir -p "$ROS_LOG_DIR"
+    mode="$1"; shift
+    if [[ "$mode" == test-gui ]]; then
+      if [[ ! -x build/sentry_real_rviz/gui_test || -z "${DISPLAY:-}" ]];then
+        echo "请先 ./real build --gui-test，并在图形桌面中运行测试" >&2
+        exit 1
+      fi
+      if [[ "$#" == 1 && "$1" == "--rolling" ]]; then
+        exec /usr/bin/python3 tests/rolling_ui.py
+      fi
+      exec /usr/bin/python3 tests/rviz_run.py "$@"
+    elif [[ "$mode" == test-stack ]]; then
+      export SENTRY_BENCH_LITE=false
+      if [[ "$#" -eq 1 && "$1" == --lite ]];then export SENTRY_BENCH_LITE=true
+      elif [[ "$#" -gt 0 ]];then helptext;exit 2;fi
+      exec /usr/bin/python3 tests/launch_check.py
+    elif [[ "$mode" == test-sensors ]]; then
+      exec /usr/bin/python3 tests/bench.py "$@"
+    fi
+    export QT_QPA_PLATFORM=offscreen
+    if [[ -z "${1:-}" || "$1" == -* ]];then set -- tests "$@";fi
+    exec /usr/bin/python3 -m pytest -q "$@";;
+  check)
+    shift; exec /usr/bin/python3 tools/check.py "$@";;
+esac
+
+mode="$1"; name="${2:-}"
+if [[ -z "$name" || "$name" == -* || "$name" == *[^[:alnum:]_-]* ]];then
+  echo "地图名只用文字、数字、下划线或短横线，不能以短横线开头" >&2; exit 2
+fi
+shift 2
+drive=false
+frontend=internal
+cuda=true
+lite=false
+for opt in "$@";do
+  case "$opt" in
+    --drive) drive=true;;
+    --cpu) cuda=false;;
+    --lite) lite=true;;
+    --external-driver|--external-frames)
+      if [[ "$frontend" != internal ]]; then helptext;exit 2;fi
+      if [[ "$opt" == --external-driver ]]; then frontend=external_driver
+      else frontend=external_frames;fi;;
+    *) helptext;exit 2;;
+  esac
+done
+if [[ "$drive" == true && ( "$mode" != nav || "$frontend" == external_frames ) ]]; then
+  echo "只允许实车导航显式启用速度出口" >&2;exit 2
+fi
+if [[ -z "${DISPLAY:-}" ]]; then
+  echo "请在有 DISPLAY 的 Linux 图形桌面中启动 RViz" >&2;exit 1
+fi
+mkdir -p maps .work
+exec 9>.work/real.lock
+flock -n 9 || { echo "此目录已有一个建图或导航会话" >&2; exit 1; }
+exec ros2 launch sentry_real real.launch.py mode:="$mode" directory:="$PWD/maps/$name" \
+  reports:="$PWD/reports" \
+  drive:="$drive" frontend:="$frontend" cuda:="$cuda" lite:="$lite" config:="$PWD/src/sentry_real/config"

@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include "sentry/correlation.hpp"
 
 namespace sentry {
@@ -50,7 +51,7 @@ struct SearchResult {
   }
 };
 struct HorizontalSupport {
-  double observations=0.,axis_shift=0.;
+  double observations=0.,axis_shift=0.,after_omission=0.;
   bool inconsistent=false;
   static HorizontalSupport fromGeometry(const Eigen::Matrix3d& h,int points,
                                         std::optional<double> yaw_error,double resolution);
@@ -120,8 +121,16 @@ class Localizer {
                        const std::optional<Pose>& previous={},
                        const std::optional<HeadingWindow>& heading={}, Reach reach={},
                        bool audit_scores=false) const;
+  // Calibrated IMU-frame clouds (Point-LIO) already include the driver's
+  // roll compensation. Do not apply the simulation turret mount again.
+  SearchResult acquireMounted(const Cloud& raw,const Pose& base_to_sensor,double base_height,
+                              const Q& level,bool cuda,int side,
+                              const std::optional<Pose>& previous={},
+                              const std::optional<HeadingWindow>& heading={}, Reach reach={},
+                              bool audit_scores=false) const;
   V2 fieldCentre() const {return world_.origin+.5*world_.res*V2(world_.w,world_.h);}
  private:
+  bool distinctGeometry(const Cloud& scan,const Pose& best,const Pose& other) const;
   HorizontalSupport horizontalSupport(const Cloud& scan,const Pose& pose,
                                       std::optional<double> yaw_error) const;
   const World& world_;

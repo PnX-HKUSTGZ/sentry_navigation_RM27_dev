@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<!-- RViz display only. No actuator commands or collision geometry. -->
+<robot name="sentry_rm27">
+  <material name="body"><color rgba="0.26 0.29 0.32 1"/></material>
+  <material name="armor"><color rgba="0.73 0.055 0.05 1"/></material>
+  <material name="sensor"><color rgba="0.08 0.24 0.30 1"/></material>
+  <material name="tire"><color rgba="0.025 0.025 0.028 1"/></material>
+  <link name="base_link">
+    <visual><geometry><mesh filename="package://sentry_real_rviz/meshes/chassis_body.stl"/></geometry><material name="body"/></visual>
+    <visual><geometry><mesh filename="package://sentry_real_rviz/meshes/chassis_armor.stl"/></geometry><material name="armor"/></visual>
+    <visual><geometry><mesh filename="package://sentry_real_rviz/meshes/wheels.stl"/></geometry><material name="tire"/></visual>
+  </link>
+  <joint name="gimbal_yaw_joint" type="continuous"><parent link="base_link"/><child link="gimbal_yaw"/><axis xyz="0 0 1"/></joint>
+  <link name="gimbal_yaw">
+    <visual><geometry><mesh filename="package://sentry_real_rviz/meshes/yaw_body.stl"/></geometry><material name="body"/></visual>
+    <visual><geometry><mesh filename="package://sentry_real_rviz/meshes/yaw_sensors.stl"/></geometry><material name="sensor"/></visual>
+    <!-- Upright, for visual reference only. -->
+    <visual><origin xyz="0.005862518 0.015803345 0.087848857" rpy="-1.570796327 0 0"/><geometry><mesh filename="package://sentry_real_rviz/meshes/roll_body.stl"/></geometry><material name="armor"/></visual>
+  </link>
+</robot>

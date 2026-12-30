@@ -1,0 +1,16 @@
+# 2026-12-26 real URDF: compensated MID360 axes. IMU relative to the yaw pivot.
+# The controller receives gimbal_yaw-frame m/s. No yaw or spin command is generated.
+imu_xyz: [0.0, -0.126, 0.130]
+yaw_mount: locked  # locked: physical zero lock; encoder: require stamped /joint_states
+base_height: 0.080
+# Upright CAD envelope with added headroom. These limits are for commissioning.
+required_headroom: 0.43
+map_resolution: 0.05
+static_margin: 0.06
+max_slope: 0.22
+max_speed: 0.25
+acceleration: 0.32
+braking: 0.40
+goal_tolerance: 0.045
+yaw_limit_deg: 2.0
+frame_timeout: 0.24

@@ -1,0 +1,53 @@
+cmake_minimum_required(VERSION 3.22)
+project(sentry_real LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
+find_package(Python3 COMPONENTS Interpreter Development REQUIRED)
+find_package(pybind11 REQUIRED)
+find_package(Eigen3 REQUIRED)
+find_package(nanoflann REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc)
+find_package(OpenMP)
+find_package(nlohmann_json REQUIRED)
+ament_python_install_package(real_nav)
+ament_get_python_install_dir(PYTHON_INSTALL_DIR)
+# Repository checkout and standalone deployment use the same V214 sources.
+set(NAV "${CMAKE_CURRENT_SOURCE_DIR}/../../../src/sentry_navigation")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../shared/sentry_navigation")
+  set(NAV "${CMAKE_CURRENT_SOURCE_DIR}/../../shared/sentry_navigation")
+endif()
+if(NOT EXISTS "${NAV}/src/crossing_queue.cpp")
+  message(FATAL_ERROR "Missing V214 core. Clone the full repository or use ./slam package.")
+endif()
+pybind11_add_module(_real_core NO_EXTRAS core/bindings.cpp
+  ${NAV}/src/world.cpp ${NAV}/src/correlation.cpp ${NAV}/src/localizer.cpp
+  ${NAV}/src/scan_pair.cpp ${NAV}/src/planner.cpp ${NAV}/src/upright.cpp
+  ${NAV}/src/crossing_queue.cpp)
+target_include_directories(_real_core PRIVATE "${NAV}/include")
+target_link_libraries(_real_core PRIVATE Eigen3::Eigen nlohmann_json::nlohmann_json
+  ${OpenCV_LIBS} ${CMAKE_DL_LIBS} nanoflann::nanoflann)
+target_compile_options(_real_core PRIVATE -Wall -Wextra)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(_real_core PRIVATE OpenMP::OpenMP_CXX)
+endif()
+option(ENABLE_CUDA_SEARCH "Use CUDA correlation when driver is available" ON)
+find_program(CLANG_CUDA NAMES clang++-18 clang++-19 clang++-20 clang++-17)
+if(ENABLE_CUDA_SEARCH AND CLANG_CUDA)
+  execute_process(COMMAND ${CLANG_CUDA} --print-targets OUTPUT_VARIABLE targets)
+  if(targets MATCHES "nvptx64")
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/search_ptx.hpp
+      COMMAND ${CLANG_CUDA} -std=c++17 -O3 --cuda-device-only -nocudalib -nocudainc
+              --cuda-gpu-arch=sm_80 -S ${NAV}/src/search.cu -o search.ptx
+      COMMAND ${CMAKE_COMMAND} -P ${NAV}/embed.cmake
+      DEPENDS ${NAV}/src/search.cu ${NAV}/embed.cmake VERBATIM)
+    target_sources(_real_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/search_ptx.hpp)
+    target_include_directories(_real_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    target_compile_definitions(_real_core PRIVATE SENTRY_CUDA)
+  endif()
+endif()
+install(TARGETS _real_core DESTINATION ${PYTHON_INSTALL_DIR})
+install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY scripts/ DESTINATION lib/${PROJECT_NAME} USE_SOURCE_PERMISSIONS)
+ament_package()
