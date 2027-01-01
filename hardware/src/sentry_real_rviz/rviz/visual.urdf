@@ -14,7 +14,7 @@
   <link name="gimbal_yaw">
     <visual><geometry><mesh filename="package://sentry_real_rviz/meshes/yaw_body.stl"/></geometry><material name="body"/></visual>
     <visual><geometry><mesh filename="package://sentry_real_rviz/meshes/yaw_sensors.stl"/></geometry><material name="sensor"/></visual>
-    <!-- Upright, for visual reference only. -->
-    <visual><origin xyz="0.005862518 0.015803345 0.087848857" rpy="-1.570796327 0 0"/><geometry><mesh filename="package://sentry_real_rviz/meshes/roll_body.stl"/></geometry><material name="armor"/></visual>
+    <!-- Folded reference at roll zero, not joint feedback. -->
+    <visual><origin xyz="0.005862518 0.015803345 0.087848857" rpy="0 0 0"/><geometry><mesh filename="package://sentry_real_rviz/meshes/roll_body.stl"/></geometry><material name="armor"/></visual>
   </link>
 </robot>

@@ -9,6 +9,21 @@
 
 namespace sentry {
 namespace {
+TEST(GateExitMemory, BothDirectionsButOnlyNearFreshLanding){
+  GateExitMemory memory;
+  Passage link;
+  link.gate=3;link.entry={0.,1.};link.exit={0.,-1.};
+  EXPECT_EQ(memory.exclusion(link.exit,0.,-1),-1);
+  memory.remember(link,36.);
+  EXPECT_EQ(memory.exclusion(link.exit,36.02,-1),3);
+  EXPECT_EQ(memory.exclusion(link.exit,36.02,2),2);
+  EXPECT_EQ(memory.exclusion({1.1,-1.},36.2,-1),-1);
+  EXPECT_EQ(memory.exclusion(link.exit,40.,-1),-1);
+  EXPECT_EQ(memory.exclusion(link.exit,35.,-1),-1);
+  memory.remember(link,42.);
+  EXPECT_EQ(memory.exclusion(link.exit,42.02,-1),3);
+}
+
 TEST(InitialStandstill, OnlyBeforeFirstScanOrTask){
   for(bool task:{false,true}){
     InitialStandstill boot;
@@ -45,6 +60,127 @@ World hall(bool gate=false){
   w.distances();
   return w;
 }
+TEST(RouteMemory, ProgressCannotBeRenewedByJitterOrRetracing){
+  RouteMemory h;
+  h.observe(6.,1.);
+  h.turned(1.2);h.turned(1.3);h.turned(3.);
+  h.observe(5.9,4.);h.observe(7.,5.);h.observe(6.,6.);
+  EXPECT_EQ(h.turns,2);
+  EXPECT_DOUBLE_EQ(h.improved,1.);
+  h.observe(5.4,7.);
+  EXPECT_DOUBLE_EQ(h.improved,7.);
+  EXPECT_EQ(h.turns,0);
+  Passage link;link.gate=1;link.entry={-1.,0.};link.exit={1.,0.};
+  h.crossed(link,8.);
+  EXPECT_EQ(h.reverseCost(link,8.1),0.);
+  std::swap(link.entry,link.exit);
+  const double first=h.reverseCost(link,8.1);
+  EXPECT_GT(first,0.);
+  EXPECT_EQ(h.reverseCost(link,32.),0.);
+  h.crossed(link,9.);
+  std::swap(link.entry,link.exit);
+  EXPECT_GT(h.reverseCost(link,9.1),first);
+  link.gate=2;
+  EXPECT_EQ(h.reverseCost(link,9.1),0.);
+}
+
+TEST(Planner, TemporaryClosureStagesWithoutDrivingThroughTheReservedCell){
+  auto w=hall(true);w.mode="adapted";
+  Planner planner(w,{});
+  const V2 from(-3.,0.),goal(3.,0.);
+  const Track block{1,6,V2::Zero(),V2::Zero(),.42,1.,0.};
+  RouteMemory h;
+  RouteDecision d;
+  auto route=planner.plan(from,goal,{block},1.);
+  ASSERT_EQ(route.error,"NO_CONNECTION");
+  const auto mask=planner.obstacleCosts();
+  planner.stabilize(route,nullptr,0,h,d,from,goal,{block},1.,-1,-1,0.,0.,0.);
+  ASSERT_TRUE(route.valid() && route.yielding && !route.crossing);
+  EXPECT_LT(route.points.back().p.x(),-1.);
+  EXPECT_GT(route.points.back().p.x(),-2.6);
+  EXPECT_EQ(mask,planner.obstacleCosts());
+  EXPECT_FALSE(planner.segment(from,goal));
+  EXPECT_EQ(planner.plan(from,goal,{},2.).firstGate(),0);
+}
+
+TEST(Planner, TwoGateDetourNeedsPersistentClosureOfGroundRoute){
+  auto w=hall();
+  w.mode="adapted";
+  w.h=201;w.origin.y()=-5.025;
+  w.terrain.assign(w.w*w.h,{0.,5.,0.,0.});
+  for(int i=0;i<w.w*w.h;++i){
+    const V2 p=w.center(i);
+    auto& cell=w.terrain[i];
+    if(i<w.w || i%w.w==0 || i%w.w==w.w-1 || i>=w.w*(w.h-1)) cell.blocked=1;
+    if(std::abs(p.x())<.18){
+      if(std::abs(std::abs(p.y())-2.)>.38) cell.blocked=1;
+      else cell.headroom=.26;
+    }
+    if(p.x()<0. && std::abs(p.y())<.15 && std::abs(p.x()+2.5)>.60) cell.blocked=1;
+  }
+  for(double y:{2.,-2.}) w.gates.push_back({{0.,y},V2::UnitX(),.35,.75,0.,.26});
+  w.distances();
+  Planner planner(w,{});
+  const V2 from(-2.5,2.8),goal(-2.5,-2.8);
+  Track car{2,10,{-2.5,0.},V2::Zero(),.40,1.,0.};
+  RouteMemory h;
+  const auto check=[&](double t){
+    car.stamp=t;
+    auto route=planner.plan(from,goal,{car},t);
+    EXPECT_EQ(route.firstGate(),0);
+    RouteDecision d;
+    planner.stabilize(route,nullptr,0,h,d,from,goal,{car},t,-1,-1,0.,0.,t);
+    EXPECT_EQ(d.reference,-1);
+    EXPECT_GT(d.live,d.base+8.);
+    EXPECT_FALSE(planner.segment(from,goal));
+    return route;
+  };
+  EXPECT_TRUE(check(1.).yielding);
+  ++car.id;
+  EXPECT_TRUE(check(4.).yielding);
+  EXPECT_EQ(check(16.).firstGate(),0);
+  auto clear=planner.plan(from,goal,{},16.2);
+  ASSERT_TRUE(clear.valid());
+  EXPECT_EQ(clear.firstGate(),-1);
+}
+
+TEST(Planner, RetainOnlyALiveRecheckedContinuation){
+  auto w=hall();w.mode="adapted";
+  Planner planner(w,{});
+  const V2 from(-2.,0.),goal(2.,0.);
+  const auto straight=planner.plan(from,goal,{},1.);
+  const Track remote{1,7,{-2.,-1.8},V2::Zero(),.33,1.,0.};
+  const Track block{2,7,{0.,0.},V2::Zero(),.38,1.,0.};
+  auto compare=[&](const Track& car){
+    auto leg=planner.plan(from,goal,{car},1.);
+    leg.points={{from,0.,1.},{from+V2(0.,1.),1.,1.},{goal,5.,0.}};
+    RouteMemory h;RouteDecision d;
+    planner.stabilize(leg,&straight,0,h,d,from,goal,{car},1.,-1,-1,0.,0.,0.);
+    return d;
+  };
+  EXPECT_STREQ(compare(remote).reason,"retain");
+  EXPECT_NE(compare(block).remaining,straight.estimate);
+  EXPECT_STRNE(compare(block).reason,"retain");
+  EXPECT_FALSE(planner.segment(from,goal));
+}
+
+TEST(Planner, MovingConflictChangesWaitPriceWithoutOpeningTheMask){
+  auto w=hall();w.mode="adapted";
+  Planner planner(w,{});
+  const V2 p(-2.,0.),goal(2.,0.);
+  Track car{7,8,{-1.,.65},{0.,-.80},.4,1.,0.};
+  auto q=planner.plan(p,goal,{car},1.);
+  const auto mask=planner.obstacleCosts();
+  // Compare a candidate with a different first passage.
+  q.crossing=Passage{};
+  q.crossing->gate=2;
+  RouteMemory h;RouteDecision d;
+  planner.stabilize(q,nullptr,0,h,d,p,goal,{car},1.,-1,-1,0.,0.,0.);
+  EXPECT_EQ(d.blocker,7);
+  EXPECT_GT(d.conflict,.1);
+  EXPECT_EQ(mask,planner.obstacleCosts());
+}
+
 TEST(ReversingLane, PreferAFlatBypassWithoutErasingObstaclesOrLeakingAnyCost){
   auto w=hall();
   PlannerConfig cfg;
@@ -185,6 +321,36 @@ TEST(ArrivalDrift, TrafficAllowsBrakingButNoExtraReverseOrTangentialMotion){
     EXPECT_FALSE(trim(-.08,-.03));
     EXPECT_FALSE(trim(-.33,-.03,.025));
     EXPECT_FALSE(trim(-.33,-.59));
+  }
+}
+
+TEST(TrafficView, AStoppedNeighbourBesideTheBypassCanRestart){
+  // Near the change from yielding to a live bypass. Preserve the side
+  // exposure while the required turn lies inside the observable sector.
+  for(double sign:{-1.,1.}){
+    Motion m=stationary(V2::Zero(),-kPi/2);
+    m.velocity={.4,sign*.6,0.};
+    Track car{835,27,{1.02,-sign*.31},{0.,0.},.34,1.,0.};
+    const V2 bypass(.38,sign*1.42);
+    const auto aim=TrafficView::rate(m,bypass,{car},1.26);
+    ASSERT_TRUE(aim);
+    EXPECT_GT(*aim*sign,0.);
+    EXPECT_FALSE(TrafficView::rate(m,bypass,{car},2.72));
+    car.unseen=true;
+    EXPECT_FALSE(TrafficView::rate(m,bypass,{car},1.26));
+  }
+}
+
+TEST(TrafficView, MissingExposuresAfterASlowFragmentMustVetoTheApproach){
+  // Relative lidar track and measured ego motion before a late yield.
+  for(double sign:{-1.,1.}){
+    auto m=stationary(V2::Zero());
+    m.velocity={0.,-1.29,0.};
+    Track car{266,83,{sign*1.18,-1.12},{-sign*.38,0.},.41,1.,0.};
+    const V2 step(-sign*.1,-1.3);
+    EXPECT_FALSE(TrafficView::closingBlind(m,car,step,1.04,.01));
+    EXPECT_TRUE(TrafficView::closingBlind(m,car,step,1.34,.01));
+    EXPECT_FALSE(TrafficView::closingBlind(m,car,-step,1.34,.01));
   }
 }
 
@@ -6079,6 +6245,52 @@ TEST(Staging, FirstWallDuringBrakingNeedsConsistentShortDisplacement){
   }
 }
 
+TEST(Staging, CachedWallBeforeHardBrakingCannotLockOutFreshCentres){
+  auto w=hall(true);
+  PlannerConfig cfg;
+  cfg.sweep=false;
+  const auto link=Planner(w,cfg).links().front();
+  const V2 side=normal(w.gates.front().axis);
+  for(double sign:{-1.,1.}){
+    Perception scene(w);
+    Navigator nav(w,cfg);
+    Gimbal g;
+    g.connected=g.want_upright=true;g.joints.roll=kPi/2;
+    auto observe=[&](double t,double y,double rate,bool walls){
+      auto m=stationary(link.entry+y*side);
+      m.t=t;m.velocity.y()=rate;
+      Cloud points;
+      if(walls) for(double dy:{-.377,.377}) for(double x=-.12;x<.13;x+=.02)
+        for(double z:{.09,.15,.19}) points.push_back((m.sensor.inverse()*V3(x,dy,z)).cast<float>());
+      scene.observe(points,m);
+      return m;
+    };
+    // 0.28 s before ALIGN, lateral speed was 1.86 m/s. Extrapolating
+    // this view across braking creates a false 8 cm centre shift.
+    observe(1.80,-sign*.726,sign*1.86,true);
+    observe(2.00,-sign*.31,sign*1.6,false);
+    ASSERT_TRUE(scene.opening(0).recent(2.08));
+    ASSERT_TRUE(nav.accept({{2.,0.},0.},2.06));
+    auto m=stationary(link.entry-sign*.197*side);
+    m.t=2.08;m.velocity.y()=sign*1.35;
+    nav.update(m,scene,g,m.t);
+    ASSERT_EQ(nav.phase(),Phase::align);
+    EXPECT_LT(std::abs(nav.shift()),.02);
+    for(int i=0;i<5;++i){
+      m=observe(2.68+.02*i,sign*.078,0.,true);
+      const auto cmd=nav.update(m,scene,g,m.t);
+      EXPECT_FALSE(cmd.request_up);
+      EXPECT_LT(sign*cmd.world.y(),-.08);
+    }
+    EXPECT_NEAR(nav.lateral(),sign*.078,.003);
+    for(int i=0;i<35 && nav.phase()==Phase::align;++i){
+      m=observe(2.80+.02*i,sign*std::max(0.,.078-.006*i),i<13?-sign*.30:0.,true);
+      nav.update(m,scene,g,m.t);
+    }
+    EXPECT_EQ(nav.phase(),Phase::fold);
+  }
+}
+
 TEST(Staging, WallReacquisitionCannotReuseAStaleOrUnsupportedFace){
   Aperture a;
   a.t=a.relative_t=52.57;a.sides=1;a.right=2734;a.spacing=.790;
@@ -7409,6 +7621,59 @@ TEST(Spin, ReverseTheFinalSweepEarlyOnlyOnASurveyedOpenStraight){
     EXPECT_FALSE(cmd.request_up.has_value());
     if(view && !tilted && speed>2.) EXPECT_GT(cmd.yaw_rate,4.);
     else EXPECT_LT(cmd.yaw_rate,3.);
+  }
+}
+
+TEST(Spin, ShortApproachToGateStillNeedsAViewAfterCruiseEnds){
+  auto w=hall(true);
+  PlannerConfig cfg;
+  cfg.sweep=true;
+  auto link=Planner(w,cfg).links().front();
+  for(bool respond:{false,true}){
+    Perception scene(w);
+    Navigator nav(w,cfg);
+    Gimbal g;
+    g.connected=g.want_upright=true;g.joints.roll=kPi/2;
+    ASSERT_TRUE(nav.accept({{2.,0.},0.},2.));
+    auto tick=[&](int i,double distance,double joint){
+      auto m=stationary(link.entry-V2(distance,0.),kPi,joint);
+      g.joints.yaw=joint;
+      m.t=2.02+i*.02;
+      scene.observe(clearHorizon(m),m);
+      return nav.update(m,scene,g,m.t);
+    };
+    // A small change of the nearest path sample after LOOK brings
+    // remaining length below the cruise threshold, with a view pending.
+    tick(0,1.18,0.);
+    ASSERT_EQ(nav.detail(),"WAIT_VIEW");
+    for(int i=1;i<=12;++i) tick(i,1.08,0.);
+    ASSERT_EQ(nav.phase(),Phase::drive);
+    ASSERT_EQ(nav.gate(),0);
+    ASSERT_LE(nav.remaining(),1.15);
+    ASSERT_FALSE(nav.spinRestricted());
+    ASSERT_TRUE(nav.wantSweep());
+    if(respond){
+      g.spinning=true;
+      for(int i=13;i<=16;++i){
+        EXPECT_LE(tick(i,1.08,0.).world.norm(),.18);
+        EXPECT_TRUE(nav.wantSweep());
+      }
+      tick(17,1.08,-kPi);
+      EXPECT_FALSE(nav.wantSweep());
+      tick(18,1.08,-kPi);
+      EXPECT_GT(tick(19,1.08,-kPi).world.x(),.18);
+    }else{
+      for(int i=13;i<250;++i){
+        const auto cmd=tick(i,1.08,0.);
+        ASSERT_FALSE(cmd.abort);
+        ASSERT_LE(cmd.world.norm(),.18);
+      }
+      auto cmd=tick(250,1.08,0.);
+      if(!cmd.abort) cmd=tick(251,1.08,0.);
+      EXPECT_TRUE(cmd.abort);
+      EXPECT_TRUE(cmd.world.isZero());
+      EXPECT_EQ(nav.detail(),"VIEW_TIMEOUT");
+    }
   }
 }
 
@@ -9804,5 +10069,91 @@ TEST(Planner, SubcellShortcutClipsTheHullEvenThoughEveryCellCentreFits){
   planner.refresh();
   EXPECT_TRUE(planner.segment(a,b));
 }
+
+TEST(FixedFold, TranslateOnlyWithCurrentLock){
+  auto w=hall();
+  PlannerConfig cfg;cfg.fixed_fold=true;
+  Navigator nav(w,cfg);
+  Perception scene(w);
+  ASSERT_TRUE(nav.accept({{1.,0.},0.},1.));
+  Gimbal g;g.connected=true;
+  auto step=[&](double t,double stamp){
+    auto m=stationary({-1.,0.});
+    m.t=scene.stamp=t;
+    g.joints.t=stamp;
+    const auto cmd=nav.update(m,scene,g,t);
+    EXPECT_FALSE(cmd.request_up.has_value());
+    EXPECT_EQ(cmd.yaw_rate,0.);
+    return cmd.world.norm();
+  };
+  EXPECT_GT(step(1.,1.),0.);
+  g.want_upright=true;
+  EXPECT_EQ(step(1.02,1.02),0.);
+  g.want_upright=false;
+  EXPECT_EQ(step(1.10,1.02),0.);
+  g.spinning=true;
+  EXPECT_EQ(step(1.12,1.12),0.);
+  g.spinning=false;
+  EXPECT_GT(step(1.14,1.14),0.);
+  g.joints.roll=.04;
+  EXPECT_EQ(step(1.16,1.16),0.);
+}
+
+TEST(FixedFold, AbortWhenPushedOffHeading){
+  auto w=hall();
+  PlannerConfig cfg;cfg.fixed_fold=true;
+  Navigator nav(w,cfg);
+  Perception scene(w);
+  ASSERT_TRUE(nav.accept({{1.,0.},0.},1.));
+  Gimbal g;g.connected=true;
+  auto m=stationary({-1.,0.},-.28);
+  m.t=scene.stamp=g.joints.t=1.;
+  const auto cmd=nav.update(m,scene,g,1.);
+  EXPECT_TRUE(cmd.abort);
+  EXPECT_TRUE(cmd.world.isZero());
+  EXPECT_EQ(cmd.yaw_rate,0.);
+  EXPECT_FALSE(cmd.request_up);
+  EXPECT_EQ(nav.detail(),"FIXED_YAW_DRIFT");
+}
+
+TEST(FixedFold, RejectDiagonalBodyAtNarrowGate){
+  auto w=hall(true);
+  PlannerConfig cfg;cfg.fixed_fold=true;
+  Planner planner(w,cfg);
+  const auto plan=planner.plan({-2.,0.},{2.,0.},{},1.,-1,kPi/4,kPi/4);
+  EXPECT_FALSE(plan.valid());
+}
+
+TEST(FixedFold, CrossInEitherAxisWithoutLift){
+  for(double yaw:{0.,kPi/2}){
+    auto w=hall(true);
+    PlannerConfig cfg;cfg.fixed_fold=true;
+    Navigator nav(w,cfg);
+    Perception scene(w);
+    Gimbal g;g.connected=true;
+    ASSERT_TRUE(nav.accept({{2.,0.},yaw},1.));
+    auto step=[&](V2 p,double t){
+      auto m=stationary(p,yaw);
+      m.t=scene.stamp=g.joints.t=t;
+      const auto cmd=nav.update(m,scene,g,t);
+      EXPECT_FALSE(cmd.request_up.has_value());
+      EXPECT_EQ(cmd.yaw_rate,0.);
+      return cmd.world.x();
+    };
+    step({-2.,0.},1.);
+    ASSERT_TRUE(nav.plan().crossing);
+    const auto link=*nav.plan().crossing;
+    EXPECT_GT(step(link.entry,2.),0.);
+    ASSERT_EQ(nav.phase(),Phase::cross);
+    g.spinning=true;
+    EXPECT_EQ(step({0.,0.},2.5),0.);
+    g.spinning=false;
+    EXPECT_GT(step({0.,0.},2.6),0.);
+    step(link.exit,3.);
+    EXPECT_EQ(nav.phase(),Phase::plan);
+    EXPECT_EQ(nav.detail(),"FOLDED_EXIT");
+  }
+}
+
 } // namespace
 } // namespace sentry

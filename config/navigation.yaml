@@ -6,6 +6,7 @@ sentry_navigation:
     # Fixed simulator start zone is level, with space for an upright head.
     # Permit a stationary turret survey only after repeated failed searches.
     open_start_zone: true
+    fixed_fold: false
     max_speed: 2.95
     # Open, straight run over a grade. Approaches keep the 2 m/s grade cap.
     slope_speed: 2.38

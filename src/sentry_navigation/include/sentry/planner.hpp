@@ -228,6 +228,33 @@ struct Plan {
   // cannot connect the actual start and goal cells.
   bool disconnected=false;
   bool valid() const {return !points.empty();}
+  int firstGate() const {return crossing?crossing->gate:-1;}
+  V2 bearing(const V2& p,size_t cursor=0) const;
+};
+
+// One goal, across DRIVE, WAIT and passage handshakes. No entry grants clearance.
+struct RouteMemory {
+  struct Visit {
+    int gate,count;
+    V2 direction;
+    double time;
+  };
+  std::vector<Visit> visits;
+  double best=-1.,improved=-1.,last_turn=-1.;
+  int turns=0;
+  void crossed(const Passage& link,double t);
+  double reverseCost(const Passage& link,double t) const;
+  void observe(double cost,double t);
+  void turned(double t);
+};
+
+struct RouteDecision {
+  int old_gate=-1,candidate=-1,reference=-1,tracks=0;
+  double old_cost=-1.,live=-1.,base=-1.,idle=0.,penalty=0.,budget=0.;
+  double remaining=-1.,conflict=0.;
+  int blocker=0;
+  bool reversal=false;
+  const char* reason="live";
 };
 struct PlannerConfig {
   double speed=2.95, slope_speed=2.38, approach_speed=1.05;
@@ -239,6 +266,7 @@ struct PlannerConfig {
   double drive_delay=0.;
   double landing_limit=0.;  // optional speed ceiling across a steep downhill break
   bool field_grade=false;
+  bool fixed_fold=false;
 };
 class Planner {
  public:
@@ -249,10 +277,19 @@ class Planner {
   Plan plan(const V2& from,const V2& to,const std::vector<Track>& tracks,double t,
             int avoid_gate=-1,double start_yaw=0.,double goal_yaw=0.,double elapsed_s=0.,
             const ReversingLane* lane=nullptr);
+  // Compare a fresh full route with waiting or a live-checked partial approach.
+  void stabilize(Plan& next,const Plan* previous,size_t cursor,RouteMemory& memory,
+                 RouteDecision& decision,const V2& p,const V2& goal,
+                 const std::vector<Track>& tracks,double t,int avoid,int excluded,
+                 double yaw,double goal_yaw,double elapsed);
   Plan crossingStep(const V2& p,const V2& end,const V2& goal,
                     const std::vector<Track>& tracks,double t);
   Plan busyApproach(const V2& p,const V2& goal,const std::vector<Track>& tracks,double t,
                     int avoid,double yaw,double target_yaw,double elapsed);
+  // Read-only snapshots for the optional RViz diagnostics.
+  const auto& baseCosts() const {return cost_;}
+  const auto& obstacleCosts() const {return extra_;}
+  double openCost() const {return cfg_.shortest?1.:1./cfg_.speed;}
   bool standable(int i) const {return i>=0 && i<int(cost_.size()) && cost_[i]>0;}
   bool standable(const V2& p) const {return standable(world_.cell(p));}
   bool poseClear(const V2& p,double heading) const {

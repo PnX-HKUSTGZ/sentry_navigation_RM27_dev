@@ -21,10 +21,10 @@ from real_nav.inputs import Frames
 def samples():
     p = np.array([0, 0, V.base_height]) + V.imu_xyz
     # Points from the logical driver frame. Point-LIO then applies imu_from_lidar.
-    extrinsic = np.array([-0.011, -0.04223, 0.02656])
+    extrinsic = np.asarray(V.calibration["lidar_to_imu_T"])
     result = []
     for i in range(7):
-        points = returns(p, 905 + i, n=22000) - p - extrinsic
+        points = returns(p + extrinsic, 905 + i, n=22000) - p - extrinsic
         m = CustomMsg()
         m.header.frame_id = "left_mid360"
         m.point_num = len(points)
@@ -44,9 +44,9 @@ def samples():
     return result
 
 
-def raw_process(log, stride=8):
+def raw_process(log, stride=8, config=None):
     exe = ROOT / "install/point_lio/lib/point_lio/pointlio_mapping"
-    cfg = ROOT / "src/sentry_real/config/frontend.yaml"
+    cfg = config or ROOT / "src/sentry_real/config/frontend.yaml"
     return subprocess.Popen(
         [
             str(exe),

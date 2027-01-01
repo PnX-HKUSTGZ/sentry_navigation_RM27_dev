@@ -11,7 +11,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.executors import ExternalShutdownException
 
-from .settings import Vehicle
+from .settings import Vehicle, trial_limit
 from .protocol import ACTION, GATE, HEARTBEAT, INTENT, PANEL, packet, read, valid_token, value
 
 
@@ -49,7 +49,8 @@ class ImuWatch:
 class Lease:
     """Each operator action is single-use. A timeout cannot re-arm an old goal."""
 
-    def __init__(self, v):
+    def __init__(self, v, trial_speed=0.0):
+        self.trial_speed = trial_limit(trial_speed)
         self.v = v
         self.action = -1.0
         self.panel_at = -1.0
@@ -74,13 +75,24 @@ class Lease:
         self.action = d["sent"]
         self.stop("已取消授权")
         t = d.get("token")
+        if (
+            self.trial_speed
+            and d.get("op") == "goal"
+            and (not isinstance(d.get("slalom"), list) or len(d["slalom"]) != 6)
+        ):
+            self.note = "测评仅接受六点任务"
+            return
         if d.get("op") == "goal" and valid_token(t) and t != self.blocked:
             self.token = t
             self.note = "等待有效速度"
 
     def panel(self, d):
         if d and d["sent"] > self.panel_at:
-            if self.token and self.panel_at >= self.action and d["sent"] - self.panel_at >= HEARTBEAT:
+            if (
+                self.token
+                and self.panel_at >= self.action
+                and d["sent"] - self.panel_at >= HEARTBEAT
+            ):
                 self.stop("面板离线")
             self.panel_at = d["sent"]
             self.panel_token = d.get("token", "")
@@ -107,7 +119,7 @@ class Lease:
         x, y, stamp, error = [d.get(k) for k in ("x", "y", "frame", "error")]
         if (
             not all(value(f) for f in (x, y, stamp, error))
-            or math.hypot(x, y) > self.v.max_speed + 0.00001
+            or math.hypot(x, y) > (self.trial_speed or self.v.max_speed) + 0.00001
             or abs(error) > self.v.yaw_limit_deg
             or stamp <= self.frame
             or (self.xy is not None and stamp - self.frame >= self.v.frame_timeout)
@@ -156,7 +168,10 @@ class Output(Node):
             or not self.declare_parameter("drive", False).value
         ):
             raise RuntimeError("output requires explicit drive launch with a real clock")
-        self.lease = Lease(Vehicle.load(self.declare_parameter("vehicle", "").value))
+        self.lease = Lease(
+            Vehicle.load(self.declare_parameter("vehicle", "").value),
+            self.declare_parameter("trial_speed", 0.0).value,
+        )
         self.imu = ImuWatch()
         self.create_subscription(Imu, "/livox/imu", self.inertial, qos_profile_sensor_data)
         self.pub = self.create_publisher(Twist, "/cmd_vel", 1)

@@ -117,7 +117,8 @@ def prepared(arena):
 
     def update(t, xyz=x, a=0.3, turret=0.3, points=None):
         if points is None:
-            points = returns(xyz + rz(turret) @ V.imu_xyz, round(t * 10), n=3800)
+            lens = np.asarray(V.imu_xyz) + V.calibration["lidar_to_imu_T"]
+            points = returns(xyz + rz(turret) @ lens, round(t * 10), n=3800)
         c.update(Pose(xyz, a, turret, t), points)
 
     with pytest.raises(ValueError):

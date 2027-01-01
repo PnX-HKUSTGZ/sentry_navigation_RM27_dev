@@ -27,13 +27,24 @@ def encounters(distance):
         yield start, len(distance)
 
 
-def score(path, polygon, start=None, end=None):
-    raw = [[] for _ in NAMES]
-    states = [[] for _ in NAMES]
+def score(path, polygon, start=None, end=None, shuttles=False):
+    names = NAMES
+    if shuttles:
+        from scripted_traffic import DENSE, LANES, MEDIUM
+        count = len({"pressure": DENSE, "medium": MEDIUM, True: LANES}[shuttles])
+        names = ("", *(f"shuttle_{i+1:02d}" for i in range(count)))
+    # Include wheel overhang of the validation vehicle, as in actors.Vehicle.
+    box = np.array([[-.30, -.26], [.30, -.26], [.30, .26], [-.30, .26]])
+    hulls = [polygon] + [box if shuttles else polygon]*(len(names)-1)
+    raw = [[] for _ in names]
+    states = [[] for _ in names]
     for line in path.read_text().splitlines():
         row = json.loads(line)
-        (raw if len(row) == 5 else states)[row[0]].append(row[1:])
-    if any(len(r) < 2 for r in raw) or not all(states):
+        if shuttles and len(row) == 6 and row[0] != 0:
+            raw[row[0]].append(row[1:])
+        else:
+            (raw if len(row) == 5 else states)[row[0]].append(row[1:])
+    if any(len(r) < 2 for r in raw) or not all(states[:1] if shuttles else states):
         raise ValueError("Missing pose or navigation samples")
     t0 = max(r[0][0] for r in raw)
     t1 = min(r[-1][0] for r in raw)
@@ -45,8 +56,8 @@ def score(path, polygon, start=None, end=None):
     poses = []
     actions = []
     result = dict(start=start, end=end, vehicles=[], pairs=[], events=[])
-    for name, data, obs in zip(NAMES, raw, states):
-        t, x, y, a = np.asarray(data).T
+    for name, data, obs in zip(names, raw, states):
+        t, x, y, a, *height = np.asarray(data).T
         if np.any(np.diff(t) <= 0):
             raise ValueError("Non-monotone truth stream")
         sample = np.column_stack([times] + [np.interp(times, t, v) for v in (x, y, np.unwrap(a))])
@@ -57,15 +68,17 @@ def score(path, polygon, start=None, end=None):
                 name=name or "main",
                 max_gap_s=round(float(np.diff(t).max()), 4),
                 travel_m=round(float(np.linalg.norm(np.diff(sample[:, 1:3], axis=0), axis=1).sum()), 2),
-                untrusted=sum(not s[1] for s in obs if start <= s[0] <= end),
+                untrusted=sum(not s[1] for s in obs if start <= s[0] <= end) if obs else None,
+                **({"height_m": [round(float(f(height[0])), 3) for f in (np.min, np.max)]}
+                   if height else {}),
             )
         )
-    for i, j in combinations(range(len(NAMES)), 2):
+    for i, j in combinations(range(len(names)), 2):
         distance = np.linalg.norm(poses[i][:, 1:3] - poses[j][:, 1:3], axis=1)
         # The bounding circles rule out overlap outside this subset.
         near = distance <= max(1.0, distance.min() + 0.4)
         gaps = (
-            signed_gap(vertices(polygon, poses[i][near]), vertices(polygon, poses[j][near]))
+            signed_gap(vertices(hulls[i], poses[i][near]), vertices(hulls[j], poses[j][near]))
             if distance.min() < 1.5
             else []
         )
@@ -114,6 +127,10 @@ if __name__ == "__main__":
     args.add_argument("log", type=Path)
     args.add_argument("--start", type=float)
     args.add_argument("--end", type=float)
+    mode = args.add_mutually_exclusive_group()
+    mode.add_argument("--shuttles", action="store_true")
+    mode.add_argument("--pressure", action="store_const", const="pressure")
+    mode.add_argument("--medium", dest="pressure", action="store_const", const="medium")
     options = args.parse_args()
     spec = Path(os.environ["RM27_BASE"]) / "config/simulation/minco_params.yaml"
     poly = yaml.safe_load(spec.read_text())["planner_server"]["ros__parameters"]["MincoPlanner"][
@@ -121,6 +138,6 @@ if __name__ == "__main__":
     ]["footprint_points"]
     print(
         json.dumps(
-            score(options.log, np.asarray(poly).reshape(-1, 2), options.start, options.end), indent=2
+            score(options.log, np.asarray(poly).reshape(-1, 2), options.start, options.end, options.pressure or options.shuttles), indent=2
         )
     )

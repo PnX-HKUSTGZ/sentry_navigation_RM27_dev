@@ -52,10 +52,12 @@ def start(context):
             raise FileNotFoundError(transport)
         for key in ("FASTDDS_DEFAULT_PROFILES_FILE", "FASTRTPS_DEFAULT_PROFILES_FILE"):
             actions.append(SetEnvironmentVariable(key, transport))
+    # Allow the GUI to load the arena before the first entity is inserted.
+    spawn = {"spawn_delay": "10.0"} if value("gui") == "true" and os.getenv("RM27_FLEET_CAPTURE") == "1" else {}
     return actions + [
         include("rm_simulation.launch.py", gui=value("gui"),
                 hardware_acceleration=value("hardware_acceleration")),
-        include("spawn_robot.launch.py", gimbal_panel=value("gimbal_panel")),
+        include("spawn_robot.launch.py", gimbal_panel=value("gimbal_panel"), **spawn),
         TimerAction(period=5.0, actions=[adapter]),
     ]
 

@@ -123,6 +123,7 @@ int Goal::processMouseEvent(rviz_common::ViewportMouseEvent& event) {
     } else {
       setStatus("请在左侧复核坐标和当前模式。");
       Q_EMIT picked(pt.x(), pt.y());
+      if (repeat) return Render;
     }
   }
   return Render | Finished;
@@ -147,6 +148,9 @@ Controls::Controls(QWidget* parent) : rviz_common::Panel(parent) {
   layout->setContentsMargins(1, 1, 1, 1);
   layout->setSpacing(3);
   title_ = label(mapping_ ? "手动建图" : drive_ ? "固定朝向导航 · 实车" : "固定朝向导航 · 仅预览");
+  const auto trial = qEnvironmentVariable("SENTRY_TRIAL");
+  if (!trial.isEmpty() && !mapping_)
+    title_->setText(QString("四标测评 %1 m/s · %2").arg(trial, drive_ ? "实车" : "预览"));
   title_->setStyleSheet(drive_ ? "font-weight:600;color:#ab3b13" : "font-weight:600");
   auto* header = new QHBoxLayout();
   header->addWidget(title_, 1);
@@ -240,7 +244,35 @@ Controls::Controls(QWidget* parent) : rviz_common::Panel(parent) {
     auto* area = new QVBoxLayout(dest);
     area->setSpacing(2);
     area->setContentsMargins(6, 2, 6, 4);
+    auto* slalom = new QHBoxLayout;
+    course_ = button("slalom", "四标绕行");
+    course_->setCheckable(true);
+    course_->setChecked(!trial.isEmpty());
+    course_->setToolTip("按 G，连续点起点、标志物 1 至 4 的中心、终点。再次点击退出绕行模式。");
+    undo_ = button("undo", "撤销");
+    radius_ = new QDoubleSpinBox;
+    radius_->setDecimals(0);
+    radius_->setRange(1, 40);
+    radius_->setValue(10);
+    radius_->setSuffix(" cm");
+    radius_->setPrefix("半径 ");
+    radius_->setToolTip("四个标志物中最大的外接圆半径，方形取对角线的一半");
+    slalom->addWidget(course_);
+    slalom->addWidget(undo_);
+    slalom->addWidget(radius_);
+    area->addLayout(slalom);
     area->addWidget(goal_);
+    connect(course_, &QPushButton::toggled, this, [this] {
+      clearTarget();
+      marks_ = {};
+      courseChanged();
+    });
+    connect(undo_, &QPushButton::clicked, this, [this] {
+      if (!marks_.isEmpty()) marks_.removeLast();
+      courseChanged();
+    });
+    connect(radius_, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+            [this] { courseChanged(); });
     auto* actions = new QHBoxLayout;
     pick_ = button("pick", "选点  G");
     go_ = button("go", drive_ ? "发送目标" : "预览路径");
@@ -249,8 +281,8 @@ Controls::Controls(QWidget* parent) : rviz_common::Panel(parent) {
       preview_ = button("preview", "预览路径");
       preview_->setToolTip("只计算当前备选路线，保留选点。实际发送时重新检查。");
       connect(preview_, &QPushButton::clicked, this, [this] {
-        if (!online_ || !selected_ || mono() - last_ > .35) return;
-        publish(action_, {{"op", "preview"}, {"xy", QJsonArray{x_, y_}}});
+        if (!online_ || (!selected_ && !(course_->isChecked() && marks_.size() == 6)) || mono() - last_ > .35) return;
+        publish(action_, request("preview"));
       });
       actions->addWidget(preview_);
     }
@@ -302,7 +334,7 @@ void Controls::onInitialize() {
   auto node = getDisplayContext()->getRosNodeAbstraction().lock()->get_raw_node();
   action_ = node->create_publisher<String>("/sentry_real/action", 5);
   heartbeat_ = node->create_publisher<String>("/sentry_real/panel", 1);
-  target_ = node->create_publisher<Marker>("/sentry_real/selected", 5);
+  target_ = node->create_publisher<Marker>("/sentry_real/selected", 32);
   status_ =
       node->create_subscription<String>("/sentry_real/status", 1, [this](String::ConstSharedPtr m) {
         auto d = QJsonDocument::fromJson(QByteArray::fromStdString(m->data)).object();
@@ -398,6 +430,11 @@ void Controls::render() {
     } else
       for (auto* w : {lock_, retry_, pick_, go_, axis_}) w->setEnabled(false);
     if (preview_) preview_->setEnabled(false);
+    if (course_) {
+      course_->setEnabled(false);
+      undo_->setEnabled(false);
+      radius_->setEnabled(false);
+    }
     return;
   }
   if (!fitted_) fit();
@@ -447,7 +484,16 @@ void Controls::render() {
   lock_->setEnabled(idle && valid && !locked && !measuring_ && s["still"].toBool());
   retry_->setEnabled(idle);
   pick_->setEnabled(locked && idle && tool_ && getDisplayContext()->getFixedFrame() == "map");
-  const bool can_plan = pick_->isEnabled() && selected_ && s["still"].toBool();
+  const bool slalom = course_->isChecked();
+  const bool picking = pick_->isEnabled();
+  course_->setEnabled(qEnvironmentVariable("SENTRY_TRIAL").isEmpty() && (picking || (slalom && idle)));
+  undo_->setVisible(slalom);
+  radius_->setVisible(slalom);
+  undo_->setEnabled(picking && !marks_.isEmpty());
+  radius_->setEnabled(picking);
+  if (tool_) tool_->repeat = slalom && picking && marks_.size() < 6;
+  if (slalom && marks_.size() == 6) pick_->setEnabled(false);
+  const bool can_plan = picking && (slalom ? marks_.size() == 6 : selected_) && s["still"].toBool();
   if (preview_) preview_->setEnabled(can_plan);
   go_->setEnabled(can_plan && s["ready"].toBool());
   reference_->setText(locked ? "锁定  " + deg(s["locked"].toDouble()) + "    指令  " +
@@ -483,7 +529,11 @@ void Controls::render() {
   gate_->setToolTip(limited ? "低处回波不足。实际平移会持续复查行进方向和车身两侧。" : "");
   gate_->setText(hint);
   const auto pt = s["goal"].toArray();
-  if (!selected_ && pt.size() == 2)
+  if (slalom) {
+    const QStringList steps{"起点", "标志物 1", "标志物 2", "标志物 3", "标志物 4", "终点"};
+    goal_->setText(marks_.size() == 6 ? "6/6  已选齐 · 请核对绕行方向和半径"
+                                      : QString("%1/6  按 G 选%2中心").arg(marks_.size()).arg(steps[marks_.size()]));
+  } else if (!selected_ && pt.size() == 2)
     goal_->setText(xy(pt[0].toDouble(), pt[1].toDouble()));
   else if (!selected_)
     goal_->setText("单击选点后确认发送");
@@ -537,6 +587,11 @@ void Controls::clearTarget() {
 
 void Controls::choose(double x, double y) {
   if (!online_ || !pick_ || !pick_->isEnabled()) return;
+  if (course_->isChecked()) {
+    if (marks_.size() < 6) marks_.append(QJsonArray{x, y});
+    courseChanged();
+    return;
+  }
   if (data_["stage"].toString() == "路线预览") send("clear_preview");
   x_ = x;
   y_ = y;
@@ -544,6 +599,52 @@ void Controls::choose(double x, double y) {
   goal_->setText(xy(x_, y_));
   showTarget(true);
   render();
+}
+
+void Controls::courseChanged() {
+  if (online_ && data_["stage"].toString() == "路线预览") send("clear_preview");
+  if (target_ && rclcpp::ok()) {
+    for (int i = 0; i < 6; ++i) {
+      Marker m;
+      m.header.frame_id = "map";
+      m.ns = "slalom";
+      m.id = i;
+      m.type = Marker::CYLINDER;
+      m.pose.orientation.w = 1.;
+      m.action = i < marks_.size() ? Marker::ADD : Marker::DELETE;
+      if (i < marks_.size()) {
+        const auto xy = marks_[i].toArray();
+        m.pose.position.x = xy[0].toDouble();
+        m.pose.position.y = xy[1].toDouble();
+      }
+      m.pose.position.z = .12;
+      m.scale.x = m.scale.y = i == 0 || i == 5 ? .25 : radius_->value() * .02;
+      m.scale.z = .24;
+      m.color.r = .1;
+      m.color.g = i == 0 || i == 5 ? .85 : .35;
+      m.color.b = .88;
+      m.color.a = .95;
+      target_->publish(m);
+      m.id += 6;
+      m.type = Marker::TEXT_VIEW_FACING;
+      m.text = i == 0 ? "S" : i == 5 ? "F" : std::to_string(i);
+      m.pose.position.z = .32;
+      m.scale.z = .20;
+      m.color.r = m.color.g = m.color.b = 1.;
+      target_->publish(m);
+    }
+  }
+  render();
+}
+
+QJsonObject Controls::request(const QString& op) const {
+  QJsonObject obj{{"op", op}, {"xy", QJsonArray{x_, y_}}};
+  if (course_->isChecked()) {
+    obj["slalom"] = marks_;
+    obj["radius"] = radius_->value() / 100.;
+    obj["xy"] = marks_.last().toArray();
+  }
+  return obj;
 }
 
 void Controls::showTarget(bool visible) {
@@ -565,9 +666,9 @@ void Controls::showTarget(bool visible) {
   target_->publish(m);
 }
 void Controls::commit() {
-  if (!online_ || !selected_ || !go_->isEnabled() || mono() - last_ > .35) return;
+  if (!online_ || (!selected_ && !(course_->isChecked() && marks_.size() == 6)) || !go_->isEnabled() || mono() - last_ > .35) return;
   if (!drive_) {
-    publish(action_, {{"op", "preview"}, {"xy", QJsonArray{x_, y_}}});
+    publish(action_, request("preview"));
     clearTarget();
     render();
     return;
@@ -575,7 +676,9 @@ void Controls::commit() {
   token_ = QUuid::createUuid().toString(QUuid::Id128);
   issued_ = mono();
   ack_ = false;
-  publish(action_, {{"op", "goal"}, {"xy", QJsonArray{x_, y_}}, {"token", token_}});
+  auto obj = request("goal");
+  obj["token"] = token_;
+  publish(action_, obj);
   clearTarget();
   pump();
 }

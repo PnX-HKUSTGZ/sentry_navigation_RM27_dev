@@ -24,6 +24,43 @@ Visualization Manager:
         Reliability Policy: Reliable
         Durability Policy: Transient Local
         Depth: 1
+    - Class: rviz_default_plugins/Map
+      Name: Static planning cost and inflation
+      Enabled: true
+      Alpha: 0.28
+      Color Scheme: costmap
+      Draw Behind: false
+      Topic:
+        Value: /sentry/base_cost
+        Depth: 1
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/Map
+      Name: Dynamic obstacle inflation
+      Enabled: true
+      Alpha: 0.67
+      Color Scheme: costmap
+      Draw Behind: false
+      Topic:
+        Value: /sentry/obstacle_cost
+        Depth: 1
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+    - Class: rviz_default_plugins/PointCloud2
+      Name: S1 LiDAR
+      Enabled: true
+      Topic:
+        Value: /velodyne_points
+        Depth: 2
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+      Style: Points
+      Size (Pixels): 3
+      Color Transformer: FlatColor
+      Color: 25; 121; 247
+      Alpha: 0.78
+      Decay Time: 0.12
+      Position Transformer: XYZ
     - Class: rviz_default_plugins/RobotModel
       Name: Sentry
       Enabled: true
@@ -73,11 +110,11 @@ Visualization Manager:
     Current:
       Class: rviz_default_plugins/TopDownOrtho
       Name: Current View
-      Scale: 30
+      Scale: 22
       Angle: 0
       Target Frame: <Fixed Frame>
-      X: 0
-      Y: 1.95
+      X: 4.5
+      Y: 1.65
 Window Geometry:
   Height: 800
   Width: 1300

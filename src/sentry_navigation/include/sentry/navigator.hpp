@@ -5,6 +5,25 @@
 #include "sentry/parking_strip.hpp"
 
 namespace sentry {
+// Immediately after a lift, transient traffic can make the return trip
+// through the same gate look cheaper at both ends. Give the exit side a
+// bounded opportunity to clear, without changing any occupancy checks.
+struct GateExitMemory {
+  int gate=-1;
+  V2 landing=V2::Zero();
+  double cleared=-1.;
+  void remember(const Passage& link,double now){
+    gate=link.gate;
+    landing=link.exit;
+    cleared=now;
+  }
+  int exclusion(const V2& p,double now,int failed) const {
+    if(failed>=0 || now<cleared || now-cleared>=4. || (p-landing).squaredNorm()>1.)
+      return failed;
+    return gate;
+  }
+};
+
 // Before the very first scan the vehicle and its command receiver may
 // still be starting. Run the idle stop loop at lidar cadence. An actual
 // scan, a task or a clock rewind permanently arms the 50 Hz controller.
@@ -928,6 +947,7 @@ class Navigator {
  public:
   Navigator(const World& world,PlannerConfig cfg,bool check_wall=false):
       w_(world),cfg_(cfg),planner_(world,cfg),check_wall_(check_wall){}
+  bool fixedFold() const {return cfg_.fixed_fold;}
   bool checksWall() const {return check_wall_;}
   bool fieldGrade() const {return cfg_.field_grade;}
   void fixedMap(bool fixed){fixed_map_=fixed;island_={};}
@@ -973,6 +993,7 @@ class Navigator {
   Command update(const Motion& m,const Perception& scene,const Gimbal& gimbal,double now,
                  const std::vector<Track>& peers={});
   Phase phase() const {return phase_;}
+  const Planner& plannerView() const {return planner_;}
   const Plan& plan() const {return plan_;}
   int gate() const {return transit_?transit_->gate:-1;}
   bool committed() const {
@@ -1005,6 +1026,8 @@ class Navigator {
   bool busy() const {return goal_.has_value() && !parking();}
   const std::string& detail() const {return detail_;}
   const std::string& interlock() const {return interlock_;}
+  const RouteDecision& decision() const {return decision_;}
+  const RouteMemory& routeMemory() const {return route_memory_;}
   int replans=0,brakes=0;
   double plan_ms=0;
  private:
@@ -1012,6 +1035,8 @@ class Navigator {
   void releaseAtGrade(const Motion& m,const Perception& scene,double t,Command& cmd);
   bool raisedStep(const V2& direction) const;
   std::optional<V2> stepAssist(const Motion& m,const V2& normal,double t,bool clear);
+  Command fixedDrive(const Motion&,const Perception&,const Gimbal&,double,double,
+                     const std::vector<Track>&);
   V2 follow(const Motion& m);
   V2 straightStop(const Motion& m,const V2& nominal) const;
   bool clearRun(const Motion& m,const V2& command) const;
@@ -1105,6 +1130,9 @@ class Navigator {
   double pending_wall_=-1.;
   unsigned pending_walls_=0;
   void centre(const Motion& m,const Aperture& view,const Gate& gate,double dt);
+  RouteMemory route_memory_;
+  RouteDecision decision_;
+  GateExitMemory recent_exit_;
   int avoid_=-1;
 };
 }  // namespace sentry

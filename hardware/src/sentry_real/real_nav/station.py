@@ -66,11 +66,21 @@ class Station(Node):
         else:
             self.grid = load(self.target, self.v)
             self.engine = Engine(
-                str(self.target), self.v.imu_xyz, param("cuda", True), self.v.base_height,
-                self.v.max_speed, self.v.braking,
+                str(self.target),
+                self.v.imu_xyz,
+                param("cuda", True),
+                self.v.base_height,
+                self.v.max_speed,
+                self.v.braking,
             )
             self.loc = Registration(self.v, self.engine, self.grid, self.pool)
-            self.ctrl = Controller(self.v, self.engine, self.grid)
+            self.ctrl = Controller(
+                self.v,
+                self.engine,
+                self.grid,
+                param("trial_speed", 0.0),
+                param("trial_braking", 0.0),
+            )
         self.pose = None
         self.msg = "等待雷达和 IMU，先保持静止"
         self.notice = ""
@@ -164,7 +174,11 @@ class Station(Node):
                     self.stage = "重新定位"
                 self.msg = c.note
                 return
-            if not self.fresh() or self.pose is None or time.monotonic() - self.panel_at > HEARTBEAT:
+            if (
+                not self.fresh()
+                or self.pose is None
+                or time.monotonic() - self.panel_at > HEARTBEAT
+            ):
                 raise ValueError("当前没有新鲜的可靠定位")
             if op == "lock":
                 c.lock()
@@ -179,7 +193,12 @@ class Station(Node):
                 self.preview = None
                 if execute and not self.output_ready():
                     raise ValueError("请确认 IMU、底盘订阅和唯一速度发布者")
-                if c.accept(d.get("xy"), d["token"] if execute else ""):
+                options = {}
+                if "slalom" in d:
+                    if not isinstance(d["slalom"], list):
+                        raise ValueError("无效的绕行选点")
+                    options = dict(marks=d["slalom"], radius=d.get("radius"))
+                if c.accept(d.get("xy"), d["token"] if execute else "", **options):
                     step = c.path[c.lookahead()] - c.pose.xy
                     blind = np.linalg.norm(step) > self.v.goal_tolerance and not c.view.covers(step)
                     if execute and blind:
@@ -194,7 +213,15 @@ class Station(Node):
                         note = "预览模式，只显示路径，不输出速度"
                         if self.drive:
                             note = "预览未授权运动。点击发送目标后会重新规划"
-                        if blind:
+                        if c.course:
+                            note = f"四标绕行 · {c.course.length:.2f} m · 仅预览"
+                            if c.profile:
+                                note = f"测评 · {c.course.length:.1f} m · 计划 {c.profile.duration:.1f} s · 仅预览"
+                            if c.profile and (warning := c.course_warning(c.course)):
+                                note = warning
+                            elif not c.profile and not c.view.clear.all():
+                                note += " · 存在低处盲区，行驶可能中止"
+                        if blind and not c.profile:
                             note = "仅预览。起步方向低处视野不足，实车会拒绝"
                         c.stop(note, False)
                         self.stage = "路线预览"
@@ -240,7 +267,9 @@ class Station(Node):
             if old and (
                 frame.identity != old.identity or frame.stamp - old.stamp >= self.v.frame_timeout
             ):
-                if self.mapping and (frame.identity != old.identity or frame.stamp - old.stamp > 1.0):
+                if self.mapping and (
+                    frame.identity != old.identity or frame.stamp - old.stamp > 1.0
+                ):
                     self.mapping_fault = "里程计已重启或长时间中断，只可保存中断前的数据"
                     self.invalidate(self.mapping_fault)
                     return
@@ -292,7 +321,7 @@ class Station(Node):
             del self.path[:1200]
         c = self.ctrl
         before = c.reference
-        c.update(p, points)
+        c.update(p, points, time.time() - p.stamp)
         if before is not None and c.reference is None:
             self.preview = None
             self.notice, self.notice_at = c.note, time.monotonic()
@@ -302,7 +331,9 @@ class Station(Node):
             if c.goal is not None
             else "路线预览" if self.preview else "已锁向" if c.reference else "已定位"
         )
-        if c.goal is None:
+        # A timed finish is terminal. Release the output lease (zero burst)
+        # and verify the parked pose without re-authorizing any correction.
+        if c.goal is None or c.parked_trial:
             self.finish_token()
             return
         if not self.fresh() or not self.lease_ok():
@@ -337,6 +368,9 @@ class Station(Node):
             ("map", "camera_init", t, rz(a)),
             ("camera_init", "base_link", frame.center(self.v), frame.r @ rz(-frame.joint)),
             ("base_link", "gimbal_yaw", np.zeros(3), rz(frame.joint)),
+            # The legacy URDF names both compensated logical frames at
+            # the IMU mount. Point-LIO applies the optical offset internally.
+            ("gimbal_yaw", "left_mid360", np.asarray(self.v.imu_xyz), np.eye(3)),
             ("gimbal_yaw", "imu_link", np.asarray(self.v.imu_xyz), np.eye(3)),
         ]:
             tr = TransformStamped()
@@ -391,7 +425,9 @@ class Station(Node):
         if self.pose is not None and not self.saved and not self.saving and not self.fresh():
             self.invalidate("扫描超时，等待传感器", True)
         if not self.mapping and self.ctrl.reference is not None:
-            if now - self.panel_at >= HEARTBEAT or (self.ctrl.goal is not None and not self.lease_ok()):
+            if now - self.panel_at >= HEARTBEAT or (
+                self.ctrl.goal is not None and not self.ctrl.parked_trial and not self.lease_ok()
+            ):
                 self.invalidate("底盘或面板授权已结束，请重新锁定")
         if self.mapping_fault and not self.saved and not self.saving:
             self.msg = self.mapping_fault
@@ -405,7 +441,9 @@ class Station(Node):
             scans=self.count,
             age=round(time.time() - self.stamp, 3) if self.stamp else None,
             sensors=self.display.sensors(),
-            pose=None if self.pose is None else [*self.pose.xy, self.pose.heading, self.pose.turret],
+            pose=(
+                None if self.pose is None else [*self.pose.xy, self.pose.heading, self.pose.turret]
+            ),
         )
         if self.mapping:
             d.update(

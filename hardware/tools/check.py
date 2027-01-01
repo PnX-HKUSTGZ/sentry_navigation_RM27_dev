@@ -1,4 +1,4 @@
-"""Local preflight. No ROS node, multicast, device discovery or motion commands."""
+"""Local preflight. Only --cmd-vel joins the ROS graph. No motion commands."""
 
 import argparse
 import ctypes
@@ -158,8 +158,11 @@ def configuration():
     dev = net["lidar_configs"][0]
     lidar = str(ipaddress.IPv4Address(dev["ip"]))
     require(lidar != host, "雷达和网卡 IP 重复")
+    mount = dev["extrinsic_parameter"]
+    rpy = [mount[k] for k in ("roll", "pitch", "yaw")]
     print(
-        f"✓ MID360 {lidar} → 网卡 {host} · roll {dev['extrinsic_parameter']['roll']}° · IMU 安装位置 {v.imu_xyz} m"
+        f"✓ MID360 {lidar} → 网卡 {host} · 驱动 RPY {rpy}° · IMU 安装位置 {v.imu_xyz} m"
+        f" · IMU ← LiDAR {v.calibration['lidar_to_imu_T']} m"
     )
     print(
         f"· 云台 {v.yaw_mount} · 速度上限 {v.max_speed:.2f} m/s · 偏航上限 {v.yaw_limit_deg:.1f}° · 过期 {v.frame_timeout*1000:.0f} ms"
@@ -187,11 +190,51 @@ def site(name, v):
     require(stats["center_m2"] > 0, "未发现具备整车净空的区域")
 
 
+def inspect_cmd_vel(node):
+    from rclpy.qos import DurabilityPolicy
+
+    topic = "/cmd_vel"
+    publishers = node.get_publishers_info_by_topic(topic)
+    readers = node.get_subscriptions_info_by_topic(topic)
+    for kind, endpoints in (("发布", publishers), ("订阅", readers)):
+        for e in endpoints:
+            print(f"{kind} {e.node_namespace.rstrip('/')}/{e.node_name}  {topic}  {e.topic_type}")
+    require(not publishers, "已有 /cmd_vel 发布者，请在关闭驱动和旧导航后检查")
+    require(readers, "未发现 /cmd_vel 订阅者，请检查电控接收程序和 ROS 域")
+    for e in readers:
+        require(e.topic_type == "geometry_msgs/msg/Twist", "订阅类型与 Twist 不符")
+        # The actual guard is reliable/volatile. Discovery may encode infinite
+        # durations differently from a locally constructed default profile.
+        require(e.qos_profile.durability == DurabilityPolicy.VOLATILE,
+                "订阅端持久性与速度发布器的 VOLATILE 设置不匹配或未知")
+    print("发现匹配的 Twist 订阅端。请核对节点身份，无法据此确认电控接管、方向和制动。")
+
+
+def check_cmd_vel():
+    import rclpy
+    import time
+
+    rclpy.init(args=[])
+    try:
+        node = rclpy.create_node("sentry_interface_check", enable_rosout=False,
+                                 start_parameter_services=False)
+        try:
+            time.sleep(2.0)  # Allow DDS discovery without creating a velocity endpoint.
+            inspect_cmd_vel(node)
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name", nargs="?", help="可选，校验 maps/ 下的已保存地图")
     parser.add_argument("--field", action="store_true", help="本机网卡或显示环境不匹配时返回失败")
+    parser.add_argument("--cmd-vel", action="store_true", help="驱动关闭时只读检查 ROS 速度接口")
     args = parser.parse_args()
+    if args.cmd_vel:
+        check_cmd_vel()
     runtime()
     v, host = configuration()
     if args.name:

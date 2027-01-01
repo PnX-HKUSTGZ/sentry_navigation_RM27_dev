@@ -5,10 +5,14 @@
 #include "sentry/arrival_journal.hpp"
 #include "sentry/cloud_input.hpp"
 #include <csignal>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
 #include <geometry_msgs/msg/twist.hpp>
 #include <nav2_msgs/action/navigate_to_pose.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nlohmann/json.hpp>
 #include <opencv2/core.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -72,6 +76,18 @@ class NavigationNode final : public rclcpp::Node {
              declare_parameter("stop_journal",false),declare_parameter("view_journal",false),
              declare_parameter("timed_journal",false)){
     if(!get_parameter("use_sim_time").as_bool()) throw std::runtime_error("simulation clock required");
+    if(const char* path=std::getenv("RM27_ROUTE_TRACE"); path && *path){
+      route_trace_.open(path);
+      if(!route_trace_) throw std::runtime_error("cannot open route trace");
+      route_trace_<<"t,x,y,old,old_cost,candidate,live,reference,base,selected,cost,reason,"
+                    "tracks,back,idle,budget,penalty,turns,visits,old_remaining,blocker,conflict,ms\n"<<std::setprecision(7);
+    }
+    if(const char* path=std::getenv("RM27_LOCALIZATION_TRACE"); path && *path){
+      localization_trace_.open(path);
+      if(!localization_trace_) throw std::runtime_error("cannot open localization trace");
+      localization_trace_<<"t,loc,initialized,fix,trusted,searches,phase,gate,pose_t,x,y,z,yaw\n"
+                         <<std::setprecision(14);
+    }
     convention_={declare_parameter("livox_dual",false),declare_parameter("driver_roll_rad",0.)};
     if(declare_parameter("record_arrivals",false)){
       if(!convention_.livox_dual) throw std::invalid_argument("arrival audit requires Livox dual layout");
@@ -129,8 +145,10 @@ class NavigationNode final : public rclcpp::Node {
         g_stamp_=now().seconds();
       }
     });
-    spin_=create_client<Switch>("/sim/gimbal/set_spin");
-    upright_=create_client<Switch>("/sim/gimbal/set_upright");
+    if(!navigator_.fixedFold()){
+      spin_=create_client<Switch>("/sim/gimbal/set_spin");
+      upright_=create_client<Switch>("/sim/gimbal/set_upright");
+    }
     cmd_=create_publisher<Twist>("/cmd_vel",1);
     tf_=create_publisher<TF>("/tf",100);
     odom_=create_publisher<Odom>("/odometry",10);
@@ -156,6 +174,11 @@ class NavigationNode final : public rclcpp::Node {
       }));
     }
     status_=create_publisher<String>("/sentry/status",10);
+    if(declare_parameter("show_planner_layers",false)){
+      base_grid_=create_publisher<Grid>("/sentry/base_cost",rclcpp::QoS(1).transient_local());
+      obstacle_grid_=create_publisher<Grid>("/sentry/obstacle_cost",rclcpp::QoS(1).best_effort());
+      publishGrid(now().seconds(),true);
+    }
     path_=create_publisher<nav_msgs::msg::Path>("/sentry/path",1);
     save_=create_service<Trigger>("/sentry/save_map",[this](const Trigger::Request::SharedPtr,
                                                           Trigger::Response::SharedPtr r){
@@ -214,7 +237,12 @@ class NavigationNode final : public rclcpp::Node {
         return rclcpp_action::CancelResponse::ACCEPT;
       },
       [this,rolling](std::shared_ptr<Handle> handle){
-        const auto goal=*goalOf(*handle->get_goal());
+        auto goal=*goalOf(*handle->get_goal());
+        if(navigator_.fixedFold()){
+          const auto m=estimator_.predict(std::min(estimator_.imuStamp(),estimator_.jointStamp()));
+          if(!m){handle->abort(std::make_shared<Action::Result>());return;}
+          goal.yaw=m->base.heading();
+        }
         const auto start=now().seconds();
         const bool advance=rolling && active_ && !active_->is_canceling() &&
                            navigator_.advance(goal,start);
@@ -276,6 +304,7 @@ class NavigationNode final : public rclcpp::Node {
   }
   PlannerConfig configuration(){
     PlannerConfig cfg;
+    cfg.fixed_fold=declare_parameter("fixed_fold",false);
     cfg.drive_delay=declare_parameter("additional_drive_latency_s",0.);
     cfg.field_grade=declare_parameter("field_grade_control",false);
     cfg.landing_limit=declare_parameter("downhill_landing_limit",0.);
@@ -416,7 +445,7 @@ class NavigationNode final : public rclcpp::Node {
     ++epoch_;
   }
   void request(bool up,double t){
-    if(!upright_->service_is_ready() || t-requested_<.18) return;
+    if(!upright_ || !upright_->service_is_ready() || t-requested_<.18) return;
     requested_=t;
     auto req=std::make_shared<Switch::Request>();
     req->data=up;
@@ -428,7 +457,7 @@ class NavigationNode final : public rclcpp::Node {
     });
   }
   void sweep(double t,bool scanning){
-    if(!get_parameter("sweep").as_bool() || !spin_->service_is_ready() || t-spin_request_<.5) return;
+    if(!spin_ || !get_parameter("sweep").as_bool() || !spin_->service_is_ready() || t-spin_request_<.5) return;
     // Only a short, already started upright parking scan can reverse
     // during the return stroke. New sweeps still start at the home stop.
     const bool resume=scanning && navigator_.resumeParkingScan() && !g_.spinning &&
@@ -460,6 +489,33 @@ class NavigationNode final : public rclcpp::Node {
       team_pub_->publish(msg);
     }
   }
+  using Grid=nav_msgs::msg::OccupancyGrid;
+  rclcpp::Publisher<Grid>::SharedPtr base_grid_,obstacle_grid_;
+  double next_grid_=0.;
+  void publishGrid(double t,bool base){
+    const auto& planner=navigator_.plannerView();
+    const auto& costs=base?planner.baseCosts():planner.obstacleCosts();
+    Grid grid;
+    grid.header.frame_id="map";
+    grid.header.stamp=timeMsg(t);
+    grid.info.width=world_.w;grid.info.height=world_.h;grid.info.resolution=world_.res;
+    grid.info.origin.position.x=world_.origin.x();grid.info.origin.position.y=world_.origin.y();
+    grid.info.origin.orientation.w=1.;
+    grid.data.resize(costs.size());
+    const double floor=planner.openCost();
+    for(size_t i=0;i<costs.size();++i){
+      const double c=costs[i];
+      // Zero is transparent in RViz. Keep obstacles and terrain legible below.
+      if(base){
+        if(!planner.standable(i)) grid.data[i]=world_.terrain[i].blocked?0:99;
+        else if(c>floor+1e-5) grid.data[i]=std::clamp(int(12+80*(c-floor)),12,88);
+      }else if(active_){
+        if(c<0.) grid.data[i]=100;
+        else if(c>0.) grid.data[i]=std::clamp(int(20+68*c),20,98);
+      }
+    }
+    (base?base_grid_:obstacle_grid_)->publish(grid);
+  }
   void report(double t,bool trusted,const std::optional<Motion>& motion,const Command& cmd){
     // The dwell after a confirmed raise can be shorter than one ordinary
     // diagnostic interval. Publish the actual sensor edge before leaving
@@ -487,6 +543,10 @@ class NavigationNode final : public rclcpp::Node {
       last_ready_=ready;last_ack_=g_.ack_t;
       last_reason_=navigator_.detail();last_locked_=g_.locked();
     }
+    if(obstacle_grid_ && t>=next_grid_ && obstacle_grid_->get_subscription_count()){
+      publishGrid(t,false);
+      next_grid_=t+.15;
+    }
     if(active_ && navigator_.replans!=published_plan_){
       published_plan_=navigator_.replans;
       nav_msgs::msg::Path path;
@@ -502,7 +562,7 @@ class NavigationNode final : public rclcpp::Node {
     }
     const auto& a=estimator_.acquisition;
     Json data{{"t",t},{"trusted",trusted},{"loc",estimator_.reason},{"phase",name(navigator_.phase())},
-      {"gate",navigator_.gate()},{"why",navigator_.detail()},{"left",navigator_.remaining()},
+      {"fixed_fold",navigator_.fixedFold()},{"gate",navigator_.gate()},{"why",navigator_.detail()},{"left",navigator_.remaining()},
       {"route_cost",navigator_.plan().estimate},
       {"interlock",navigator_.interlock()},{"goal_offset",navigator_.goalOffset()},
       {"spin",navigator_.spin().label()},{"axis_fallback",navigator_.usingAxis()},
@@ -703,10 +763,10 @@ class NavigationNode final : public rclcpp::Node {
     const bool trusted=ready && (!travel_guard_ ||
         SceneGuard::inertial(t-estimator_.imuStamp(),motion->velocity.head<2>().norm()));
     if(ready && !trusted && valid_) ++travel_stops_;
-    starting_view_=!trusted && !active_ && !navigator_.committed() &&
+    starting_view_=!navigator_.fixedFold() && !trusted && !active_ && !navigator_.committed() &&
         g_.connected && estimator_.needsStartView(t) &&
         get_parameter("sweep").as_bool() && get_parameter("open_start_zone").as_bool();
-    station_view_=allow_station_view_ && !trusted && !active_ && !navigator_.committed() &&
+    station_view_=!navigator_.fixedFold() && allow_station_view_ && !trusted && !active_ && !navigator_.committed() &&
         g_.raisedForView() && estimator_.needsStationView(t);
     Command cmd;
     if(trusted){
@@ -714,7 +774,7 @@ class NavigationNode final : public rclcpp::Node {
       if(active_ || navigator_.parking()) cmd=navigator_.update(*motion,scene_,g_,t,peer_tracks_);
       else {
         navigator_.observeIdle(*motion,scene_,g_,t);
-        if(navigator_.gate()<0 && !g_.want_upright && t-requested_>.55) request(true,t);
+        if(!navigator_.fixedFold() && navigator_.gate()<0 && !g_.want_upright && t-requested_>.55) request(true,t);
       }
       if(cmd.request_up) request(*cmd.request_up,t);
       else sweep(t,navigator_.wantSweep());
@@ -740,7 +800,8 @@ class NavigationNode final : public rclcpp::Node {
       // command transport is a calibration input, never a simulator reading.
       const double lead=std::clamp(t-motion->t+.012+navigator_.driveDelay(),0.,.065);
       const V2 body=Eigen::Rotation2Dd(-motion->base.heading()-lead*motion->omega.z())*bounded(cmd.world,3.);
-      twist.linear.x=body.x();twist.linear.y=body.y();twist.angular.z=std::clamp(cmd.yaw_rate,-6.,6.);
+      twist.linear.x=body.x();twist.linear.y=body.y();
+      if(!navigator_.fixedFold()) twist.angular.z=std::clamp(cmd.yaw_rate,-6.,6.);
     }
     const bool rest=trusted && ((!active_ && !navigator_.parking()) ||
                                (cmd.rest && cmd.yaw_rate==0 && cmd.world.isZero()));
@@ -748,6 +809,34 @@ class NavigationNode final : public rclcpp::Node {
     if(arrivals_) arrivals_.control(std::llround(t*1.e9),trusted,!rest || !resting_,bool(active_),twist);
     resting_=rest;
     if(active_ && (cmd.success || cmd.abort)) finish(cmd.success,navigator_.detail());
+    // Passive export only. Use the actual estimator timestamp, not the
+    // publication time, to compare against a separate evaluator offline.
+    if(route_trace_.is_open() && motion && last_plan_!=navigator_.replans){
+      last_plan_=navigator_.replans;
+      const auto& d=navigator_.decision();
+      const auto& route=navigator_.plan();
+      const auto& history=navigator_.routeMemory();
+      int visits=0;
+      for(const auto& v:history.visits) visits+=v.count;
+      const auto reason=!route.valid() && !route.error.empty() && std::string_view(d.reason)=="live"?
+          route.error.c_str():d.reason;
+      route_trace_<<t<<','<<motion->base.p.x()<<','<<motion->base.p.y()<<','
+                  <<d.old_gate<<','<<d.old_cost<<','<<d.candidate<<','<<d.live<<','
+                  <<d.reference<<','<<d.base<<','<<route.firstGate()<<','
+                  <<(route.valid()?route.estimate:-1.)<<','<<reason<<','<<d.tracks<<','
+                  <<d.reversal<<','<<d.idle<<','<<d.budget<<','<<d.penalty<<','
+                  <<history.turns<<','<<visits<<','<<d.remaining<<','<<d.blocker<<','
+                  <<d.conflict<<','<<navigator_.plan_ms<<'\n';
+    }
+    if(localization_trace_.is_open()){
+      localization_trace_<<t<<','<<estimator_.reason<<','<<estimator_.initialized()<<','
+                         <<estimator_.trusted(t)<<','<<trusted<<','<<estimator_.acquisitions<<','
+                         <<name(navigator_.phase())<<','<<navigator_.gate();
+      if(motion) localization_trace_<<','<<motion->t<<','<<motion->base.p.x()<<','
+          <<motion->base.p.y()<<','<<motion->base.p.z()<<','<<motion->base.heading();
+      else localization_trace_<<",,,,,";
+      localization_trace_<<'\n';
+    }
     report(t,trusted,motion,cmd);
   }
   World world_;
@@ -784,6 +873,8 @@ class NavigationNode final : public rclcpp::Node {
   bool allow_station_view_=false,station_view_=false;
   int epoch_=0,published_plan_=0;
   double spin_request_=-1;
+  std::ofstream localization_trace_,route_trace_;
+  int last_plan_=0;
   double last_tf_=-1,requested_=-1,tick_t_=0,g_stamp_=-1,goal_start_=0,scan_ms_=0,report_at_=-1;
   bool valid_=false,resting_=false;
   Phase last_phase_=Phase::idle;

@@ -80,6 +80,12 @@ case "$action" in
     ./simulation/sim check >/dev/null
     exec python3 evaluation/navigation/batch.py "$@";;
   demo)
+    if [[ " $* " == *" --fast-headless "* ]]; then
+      if [[ ! -f .work/headless/Makefile ]]; then
+        cmake -S evaluation/navigation/headless -B .work/headless -DCMAKE_BUILD_TYPE=Release
+      fi
+      cmake --build .work/headless --parallel 4
+    fi
     if [[ " $* " == *" --record "* ]]; then
       mkdir -p .work/flow
       g++ -std=c++17 -O3 evaluation/navigation/record.cpp -o ".work/flow/record.$BASHPID" \

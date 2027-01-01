@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from real_nav.settings import Vehicle
 from real_nav.model import Frame, rz
@@ -9,6 +10,9 @@ from real_nav.maps import Survey
 
 ROOT = Path(__file__).resolve().parents[1]
 V = Vehicle.load(ROOT / "src/sentry_real/config/vehicle.yaml")
+DRIVER_R = Rotation.from_euler(
+    "xyz", [V.calibration["driver_mount"][k] for k in ("roll", "pitch", "yaw")], degrees=True
+).as_matrix()
 BOXES = [
     (-4.75, -3.55, 4.51, 3.31, 2.20),
     (-2.85, 1.4, -1.93, 3.31, 1.3),
@@ -42,7 +46,8 @@ def returns(center, seed, n=12000, boxes=BOXES, fov=None):
 def frame(i, x=0.0, y=0.0, a=0.0, origin=(0, 0, 0), stamp=None, joint=0.0, extra=None, **kwargs):
     r = rz(a + joint)
     p = np.array([x, y, V.base_height]) + r @ V.imu_xyz
-    pts = returns(p, i, **kwargs)
+    lens = p + r @ V.calibration["lidar_to_imu_T"]
+    pts = returns(lens, i, **kwargs)
     if extra is not None:
         pts = np.vstack([pts, extra])
     t = [origin[0], origin[1], 0.21]
@@ -66,4 +71,23 @@ def make_map(path):
         for x, y in np.linspace(a, b, 10, endpoint=False):
             i += 1
             survey.add(frame(i, x, y, i * 0.23))
+    return survey.save(path)
+
+
+SLALOM = np.array([[-3., -2.], [3., -1.5], [-3., -.5], [3., .5], [-3., 1.5], [3., 2.]])
+SLALOM_BOXES = [
+    (-5.1, -3.6, 5.4, 3.8, 2.2),
+    (-5.1, -1.8, -4.58, -.2, 1.6),
+    (1., 3.1, 2., 3.8, 1.5),
+    (4.6, -3.6, 5.4, -2.75, 1.3),
+] + [(x-.065, y-.065, x+.065, y+.065, .46) for x,y in SLALOM[1:5]]
+
+
+def slalom_map(path):
+    survey = Survey(V)
+    i = 0
+    for j, y in enumerate(np.linspace(-2.55, 2.55, 6)):
+        for x in np.linspace(-4., 4., 18)[::(-1)**j]:
+            i += 1
+            survey.add(frame(i, x, y, i*.19, boxes=SLALOM_BOXES))
     return survey.save(path)

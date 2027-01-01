@@ -48,7 +48,9 @@ class Vehicle:
         if (
             not numbers(cal["lidar_to_imu_T"], 3)
             or not numbers(cal["lidar_to_imu_R"], 9)
-            or not numbers([cal["driver_mount"][k] for k in ("roll", "pitch", "yaw", "x", "y", "z")], 6)
+            or not numbers(
+                [cal["driver_mount"][k] for k in ("roll", "pitch", "yaw", "x", "y", "z")], 6
+            )
             or not numbers([cal["time_offset"], cal["acc_norm"]], 2)
             or cal["acc_norm"] <= 0.0
             or lio["mapping"]["extrinsic_est_en"]
@@ -98,3 +100,9 @@ class Vehicle:
                 "static_margin",
             )
         }
+
+
+def trial_limit(speed):
+    if type(speed) not in (float, int) or not 0 <= speed <= 3.0:
+        raise ValueError("测评限速应在 0 至 3 m/s 之间")
+    return float(speed)

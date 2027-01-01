@@ -103,10 +103,11 @@ point_lio:
       - 0.0
       - 0.0
       - 1.0
+      # minco_slalom_exam_params.yaml, IMU <- LiDAR, metres. Driver rotates both streams.
       extrinsic_T:
-      - -0.011
-      - -0.04223
-      - 0.02656
+      - -0.02329
+      - -0.01253
+      - 0.04371
       extrinsic_est_en: false
       gravity:
       - 0.0

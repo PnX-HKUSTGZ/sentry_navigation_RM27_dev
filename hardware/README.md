@@ -4,15 +4,15 @@
 
 目前适合先做手控建图和静止定位联调。实车平移、制动距离、偏航保持和机械收折尚未实测。**默认导航只预览，建图与预览均不创建速度发布者。**
 
-GitHub 标签为 `RMUC2027-V313`，共享源码对应开发机的 `844c438`。运行 `./slam check` 应看到 **V313 共享内核**。旧车目录和旧地图可以保留，请在独立目录中构建，避免串用先前的 ROS 工作区。实车低速控制器独立于仿真控制器，不采用仿真中的自转、自动收折或任务间自动退让动作。
+本次交付的共享源码对应 `844c438`。运行 `./slam check` 应看到 **V313 共享内核**。旧车目录和旧地图可以保留，请在独立目录中构建，避免串用先前的 ROS 工作区。实车低速控制器独立于仿真控制器，不采用仿真中的自转、自动收折或任务间自动退让动作。
 
-[手控 SLAM 与回环](SLAM.md) · [建图界面](docs/rviz-map.png) · [手动对齐](docs/rviz-bearing.png) · [预览模式](docs/rviz-nav.png) · [实车模式](docs/rviz-drive.png) · [验证结果](docs/validation.md) · [接口和参数](docs/integration.md)
+[倒头外参与电控核对](docs/field-audit.md) · [完整形态高速测评](docs/formation.md) · [普通四标绕行](docs/slalom.md) · [手控 SLAM 与回环](SLAM.md) · [建图界面](docs/rviz-map.png) · [手动对齐](docs/rviz-bearing.png) · [预览模式](docs/rviz-nav.png) · [实车模式](docs/rviz-drive.png) · [验证结果](docs/validation.md) · [接口和参数](docs/integration.md)
 
 ## 1　安装到车载电脑
 
 目标环境为 Ubuntu 24.04、ROS 2 Jazzy、系统 Python 3.12 和带 OpenGL 的 Linux 桌面。已在 x86_64 上验证。包中也有 aarch64 的 Livox SDK，尚未在 ARM 主机上编译验证。RViz 和导航需运行在同一台机器上，可以通过远程桌面查看该机器的桌面。
 
-**使用完整 Git 仓库**时，进入仓库根目录，执行 `cd hardware`，直接从安装依赖开始。不需要仿真工作区、Gazebo 或示例地图。
+**使用完整 Git 仓库**时，进入仓库根目录，执行 `cd hardware`，先执行 `./tools/pinned_core.sh` 从本地 Git 提取并校验实车内核，再安装依赖。离线包已包含该内核。不需要仿真工作区、Gazebo 或示例地图。
 
 **离线部署**时，在完整仓库的 `hardware/` 下运行 `./slam package`，会将 V313 所需的共享源码一并装入 `dist/` 的独立包。把压缩包和同名的 `.sha256` 文件一起复制到小电脑，在一个**没有同名工作区的目录**内解压。不要从开发机拷贝 build、install 或 log。
 
@@ -45,7 +45,7 @@ rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
 
 ## 2　现场接线检查
 
-1. 先核对 [MID360 配置](src/sentry_real/config/mid360_user_config.json)。当前沿用旧车有线网卡 `192.168.1.50`、雷达 `192.168.1.139`、驱动 roll 补偿 +30°。换网卡时同步检查 JSON 中的四个接收 IP。运行 `./real check --field` 检查本机网卡、图形环境和字体。该检查不会探测雷达。
+1. 先核对 [MID360 配置](src/sentry_real/config/mid360_user_config.json)。当前有线网卡 `192.168.1.50`、雷达 `192.168.1.139`、驱动 RPY 为 [0°, 30°, −90°]。配套 Point-LIO 平移为 [−0.02329, −0.01253, 0.04371] m。**旧外参地图需重新建图，勿修改清单绕过校验。**换网卡时同步检查 JSON 中的四个接收 IP。运行 `./real check --field` 检查本机网卡、图形环境和字体。该检查不会探测雷达。
 2. 核对 [车体参数](src/sentry_real/config/vehicle.yaml)。默认 `yaw_mount: locked` 假定云台与底盘机械相对零位锁定。**没有真实编码器时，系统只能测出雷达的朝向，无法独立确认底盘和云台均未旋转。** 如果两者能相对转动，先提供真实的带时间戳编码器反馈并切到 `encoder`，详见接口文档。
 3. 停掉旧导航、旧 Point-LIO 和重复的 TF 发布器。需要外部底盘 ROS 接收节点时仅保留该节点。若已启动旧车匹配版本的 Livox 驱动，两种启动命令都加 `--external-driver`，避免重复打开雷达。确保和车载底盘接收节点使用同一 ROS 域。
 4. 首次使用先确认手控接管、硬件急停、底盘指令超时归零与上电默认状态。软件看门狗无法覆盖整机掉电、进程被强制终止、通信断开后的电控行为。

@@ -459,12 +459,12 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/node.cpp",
      "/velodyne_points",
-     122
+     138
     ],
     [
      "src/sentry_navigation/src/node.cpp",
      "/joint_states",
-     120
+     136
     ],
     [
      "src/sentry_navigation/src/cloud_input.cpp",
@@ -607,12 +607,12 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/node.cpp",
      "/navigate_to_pose",
-     9
+     12
     ],
     [
      "src/sentry_navigation/src/node.cpp",
      "nav2_msgs::action::NavigateToPose",
-     27
+     31
     ]
    ],
    "more": "planning",
@@ -629,18 +629,23 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
    "methods": [
     "八邻域 A*",
     "路径平滑",
-    "速度规划"
+    "速度规划",
+    "换路迟滞"
    ],
    "steps": [
     "把场地划成小格，排除车身放不下的区域。",
+    "固定倒头模式排除需要转向的斜缝和当前航向下过窄的洞口。",
     "向周围八个方向搜索，把可穿越的低洞作为专用通路。",
-    "能直走就减少拐弯，再按坡度、弯道和制动距离设置限速。"
+    "转向变化较大时，用当前占用复查平地旧路，再比较两条路的剩余代价。",
+    "学习地图上遇到大幅改道时，用同一目标的静态剩余代价判断是否取得进展。把折返、换洞、近期反穿和持续受阻时间纳入选择。",
+    "临时停靠点必须重新通过动态搜索，只有完整路线或已检查到出口的路段能进入过洞流程。",
+    "同一洞前可走的小幅绕行沿用实时路线。按坡度、弯道和制动距离设置限速。"
    ],
    "refs": [
     [
      "src/sentry_navigation/src/planner.cpp",
      "Planner::search",
-     1935
+     2148
     ],
     [
      "src/sentry_navigation/src/planner.cpp",
@@ -651,6 +656,21 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
      "src/sentry_navigation/src/planner.cpp",
      "Planner::obstacles",
      796
+    ],
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "Planner::stabilize",
+     1913
+    ],
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "RouteMemory::observe",
+     1900
+    ],
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "RM27_ROUTE_TRACE",
+     79
     ]
    ],
    "more": "planning",
@@ -673,24 +693,40 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
    ],
    "steps": [
     "按车速选取前方参考点，修正横向偏差。",
-    "靠近弯道和终点时减速，遇到低洞时切换通行阶段。",
+    "常规模式改道后若距离洞口很近，底盘保持朝向且视野不足时请求云台扫描。前方和左右都有近期观测才允许起步。",
+    "固定倒头模式只控制平移，先核对锁止和编码器时效。前方或侧方观测不足时降低平移速度，航向相对接单时偏移超过 0.25 弧度就中止。",
     "在仿真时钟下周期更新，输出前还要检查风险。"
    ],
    "refs": [
     [
+     "src/sentry_navigation/src/fixed_drive.cpp",
+     "Navigator::fixedDrive",
+     6
+    ],
+    [
      "src/sentry_navigation/src/navigator.cpp",
      "Navigator::follow",
-     305
+     315
     ],
     [
      "src/sentry_navigation/src/navigator.cpp",
      "Navigator::regulate",
-     200
+     206
     ],
     [
      "src/sentry_navigation/src/navigator.cpp",
      "Navigator::update",
-     1481
+     1504
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "Navigator::wantSweep",
+     147
+    ],
+    [
+     "src/sentry_navigation/src/perception.cpp",
+     "Perception::departureAge",
+     425
     ]
    ],
    "more": "passage",
@@ -714,23 +750,40 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
    "steps": [
     "检查定位、机构和环境观测是否仍然有效。",
     "预测车身响应、制动路径和其他车辆的位置。",
+    "连续观测到的来车从视野消失时，检查滑行后是否过于接近最后观测位置。保留远离来车的动作。",
+    "平地绕行期间，回转空间充足时兼顾近车和前进方向的低位雷达视野。",
     "有风险时复核更慢的速度，必要时停车、让行或重新规划。"
    ],
    "refs": [
     [
+     "src/sentry_navigation/src/fixed_drive.cpp",
+     "FIXED_YAW_DRIFT",
+     21
+    ],
+    [
      "src/sentry_navigation/src/navigator.cpp",
      "Navigator::risk",
-     1316
+     1326
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "TrafficView::closingBlind",
+     973
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "TrafficView::rate",
+     1014
     ],
     [
      "src/sentry_navigation/include/sentry/navigator.hpp",
      "class SceneGuard",
-     29
+     48
     ],
     [
      "src/sentry_navigation/src/node.cpp",
      "navigator_.hold()",
-     236
+     264
     ]
    ],
    "more": "planning",
@@ -750,24 +803,24 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
    ],
    "steps": [
     "根据底盘朝向和短期旋转预测换算速度。",
-    "发布底盘速度，另行请求机构动作。",
+    "常规模式发布底盘速度并另行请求机构动作。固定倒头模式只发布平移速度，角速度为零。",
     "回读传感器并更新位置。靠近终点后还需确认停稳。"
    ],
    "refs": [
     [
      "src/sentry_navigation/src/node.cpp",
      "void tick()",
-     686
+     746
     ],
     [
      "src/sentry_navigation/src/node.cpp",
      "/cmd_vel",
-     134
+     152
     ],
     [
      "src/sentry_navigation/src/node.cpp",
      "/sentry/status",
-     158
+     176
     ]
    ],
    "more": "planning",
@@ -910,12 +963,12 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/node.cpp",
      "pose_ready",
-     701
+     761
     ],
     [
      "src/sentry_navigation/include/sentry/navigator.hpp",
      "class SceneGuard",
-     29
+     48
     ]
    ],
    "more": null,
@@ -1090,7 +1143,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/node.cpp",
      "field_grade_control",
-     280
+     309
     ]
    ],
    "more": null,
@@ -1111,9 +1164,10 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     "让行点评估"
    ],
    "steps": [
-    "预测两车的运动范围是否相交。",
+    "估计旁车离开冲突点的时间，与本车最早到达时间比较。此估计只用于选路，完整占用和制动检查仍然有效。",
     "核对最近的通行方向和可能的折返，检查等待点附近的轮迹支撑。",
-    "选择等待、绕行或退让，再检查制动空间。"
+    "若远处暂时封路，先尝试靠近可停靠的路段。等待期间仍可退让，没有明显进展时到期放行绕路。",
+    "重新检查制动空间。"
    ],
    "refs": [
     [
@@ -1144,7 +1198,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/navigator.cpp",
      "TrafficView::outwardBrake",
-     1073
+     1083
     ]
    ],
    "more": null,
@@ -1181,27 +1235,27 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/navigator.cpp",
      "if(phase_==Phase::settle)",
-     1766
+     1790
     ],
     [
      "src/sentry_navigation/src/navigator.cpp",
      "stopComplete",
-     1603
+     1627
     ],
     [
      "src/sentry_navigation/src/navigator.cpp",
      "set(Phase::park",
-     1976
+     2000
     ],
     [
      "src/sentry_navigation/src/navigator.cpp",
      "Navigator::observeIdle",
-     780
+     790
     ],
     [
      "src/sentry_navigation/src/node.cpp",
      "finish(cmd.success",
-     750
+     811
     ]
    ],
    "more": null,
@@ -1221,19 +1275,29 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
    ],
    "steps": [
     "按通道方向调整朝向。",
-    "根据墙面测量修正左右偏移。",
+    "初次对正时检查缓存洞壁的时间和横移量。若与制动轨迹不符，等待新的洞壁测量再修正左右偏移。",
     "满足位置、角度和停车条件后请求折叠。"
    ],
    "refs": [
     [
      "src/sentry_navigation/src/navigator.cpp",
+     "Navigator::centre",
+     264
+    ],
+    [
+     "src/sentry_navigation/include/sentry/navigator.hpp",
+     "inline bool approachWall",
+     902
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
      "if(phase_==Phase::align)",
-     3610
+     3650
     ],
     [
      "src/sentry_navigation/src/navigator.cpp",
      "set(Phase::fold",
-     3808
+     3848
     ]
    ],
    "more": null,
@@ -1260,12 +1324,12 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/node.cpp",
      "/sim/gimbal/set_upright",
-     133
+     150
     ],
     [
      "src/sentry_navigation/src/navigator.cpp",
      "set(Phase::fold",
-     3808
+     3848
     ]
    ],
    "more": null,
@@ -1284,6 +1348,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     "反馈确认"
    ],
    "steps": [
+    "固定倒头模式从启动开始就要求机构已折叠，跳过折叠服务。",
     "确认折叠后的实际角度。",
     "检查机构锁止与车身状态。",
     "条件满足才前进，异常时维持停车或中止。"
@@ -1292,17 +1357,17 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/navigator.cpp",
      "if(phase_==Phase::fold)",
-     3815
+     3855
     ],
     [
      "src/sentry_navigation/src/navigator.cpp",
      "g.locked()",
-     3818
+     3858
     ],
     [
      "src/sentry_navigation/src/navigator.cpp",
      "set(Phase::cross",
-     3855
+     3895
     ]
    ],
    "more": null,
@@ -1321,15 +1386,26 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     "偏差反馈"
    ],
    "steps": [
-    "按地形和通道长度选择限速。",
+    "固定倒头模式用实际朝向计算轮廓宽度，沿洞轴平移并反馈纠偏。车尾越过横梁后遇到台阶，无邻车时可沿原路短退一次再试。",
+    "常规模式按地形和通道长度选择限速。",
     "边走边修正偏差，并复核制动空间。",
     "只有实测满足条件的长平洞，中段才允许采用更高上限。"
    ],
    "refs": [
     [
+     "src/sentry_navigation/src/fixed_drive.cpp",
+     "FOLDED_MARGIN",
+     75
+    ],
+    [
+     "src/sentry_navigation/src/fixed_drive.cpp",
+     "EXIT_STEP_BACK",
+     102
+    ],
+    [
      "src/sentry_navigation/src/navigator.cpp",
      "set(Phase::cross",
-     3855
+     3895
     ],
     [
      "src/sentry_navigation/src/planner.cpp",
@@ -1364,23 +1440,23 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/navigator.cpp",
      "PASSAGE_INTERLOCK",
-     3890
+     3930
     ],
     [
      "src/sentry_navigation/src/node.cpp",
      "navigator_.hold()",
-     236
+     264
     ]
    ],
    "more": null,
    "params": []
   },
   "raise": {
-   "name": "出洞抬升",
+   "name": "出洞确认",
    "sub": "全车离洞 · 重新规划",
    "icon": "lift",
    "group": "控制",
-   "intro": "车头通过横梁时，车尾可能还在洞里。等整车离开受限区域后，才允许机构抬起来。",
+   "intro": "车头通过横梁时，车尾可能还在洞里。等整车离开受限区域后，常规模式抬升，固定倒头模式保持折叠。",
    "inputs": "离洞距离、上方净空和机构状态",
    "outputs": "竖立确认及后续行驶计划",
    "methods": [
@@ -1389,24 +1465,40 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
    ],
    "steps": [
     "检查车身是否完全退出通道。",
-    "停稳后请求竖立，等待反馈。",
+    "常规模式停稳后请求竖立，等待反馈。固定倒头模式保持锁止，整车离洞后直接重新规划。",
+    "两个方向出洞后，4 秒内且距出口不超过 1 米时暂时排除原洞。对正失败的排除优先。反穿代价随时间降低，新目标清除记录。",
     "重新规划。若出口视野不足，先确认底盘的旋转空间，再决定是否让雷达独立扫描。"
    ],
    "refs": [
     [
+     "src/sentry_navigation/src/fixed_drive.cpp",
+     "FOLDED_EXIT",
+     81
+    ],
+    [
      "src/sentry_navigation/src/navigator.cpp",
      "set(Phase::raise",
-     4013
+     4053
     ],
     [
      "src/sentry_navigation/src/navigator.cpp",
      "if(phase_==Phase::raise)",
-     109
+     111
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "recent_exit_.exclusion",
+     2143
+    ],
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "RouteMemory::reverseCost",
+     1893
     ],
     [
      "src/sentry_navigation/src/navigator.cpp",
      "Navigator::wantSweep",
-     144
+     147
     ]
    ],
    "more": null,
@@ -1433,7 +1525,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/node.cpp",
      "survey_.active()",
-     100
+     116
     ],
     [
      "src/sentry_navigation/src/survey.cpp",
@@ -1497,7 +1589,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/node.cpp",
      "navigator_.refreshMap",
-     395
+     424
     ],
     [
      "src/sentry_navigation/src/planner.cpp",
@@ -1529,7 +1621,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "src/sentry_navigation/src/node.cpp",
      "/sentry/save_map",
-     160
+     183
     ],
     [
      "src/sentry_navigation/src/survey.cpp",
@@ -1650,14 +1742,14 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
    ],
    "steps": [
     "驱动读取雷达回波。",
-    "保留惯性测量和时间信息。",
+    "按横滚 0°、俯仰 30°、偏航 −90° 旋转点云和惯性测量。",
     "按前端配置交给 Point-LIO。"
    ],
    "refs": [
     [
      "hardware/src/sentry_real/launch/real.launch.py",
      "point_lio",
-     70
+     77
     ],
     [
      "hardware/src/point_lio/src/laserMapping.cpp",
@@ -1681,7 +1773,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     "时间对齐"
    ],
    "steps": [
-    "用高频惯性测量估计运动。",
+    "按固定外参将雷达点转入 IMU 坐标系，用高频惯性测量估计运动。",
     "结合雷达回波校正运动，补偿扫描畸变。",
     "把同一时刻的点云和里程计一起交给建图或导航。"
    ],
@@ -1820,19 +1912,24 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
    ],
    "steps": [
     "人工对齐并锁定朝向。",
-    "选择目标并预览可行路径。",
+    "选择单目标或按顺序点击起点、四个标志物中心和终点，核对外接半径并预览。",
     "只有启用驱动并发出有效目标，后续速度才有机会通过授权。"
    ],
    "refs": [
     [
      "hardware/src/sentry_real/launch/real.launch.py",
      "if drive:",
-     71
+     78
     ],
     [
      "hardware/src/sentry_real/real_nav/station.py",
      "def navigate(",
-     281
+     310
+    ],
+    [
+     "hardware/src/sentry_real_rviz/src/controls.cpp",
+     "Controls::courseChanged(",
+     604
     ]
    ],
    "more": null,
@@ -1851,11 +1948,31 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     "pybind11"
    ],
    "steps": [
-    "检查直立车身需要的高度。",
-    "按指定方向逐段验证空间。",
+    "检查直立车身需要的高度。测评模式用曲率和沿切线制动净空确定速度，选预计耗时最短的可行半径。",
+    "四标模式连接交替的外侧半圆，按锁定朝向逐段验证空间。",
     "将可行路径交给实车跟踪器。"
    ],
    "refs": [
+    [
+     "hardware/src/sentry_real/real_nav/formation.py",
+     "def plan(",
+     88
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/formation.py",
+     "class Profile",
+     18
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/slalom.py",
+     "def build(",
+     23
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/motion.py",
+     "def accept(",
+     330
+    ],
     [
      "hardware/src/sentry_real/core/bindings.cpp",
      "py::dict route",
@@ -1892,7 +2009,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     "停车位复查"
    ],
    "steps": [
-    "核对车身附近的低处视野，保留盲区中的障碍。",
+    "测评模式在近处和远处检查低位回波，只允许沿可见方向行驶。保留盲区中的障碍。四标模式按定位顺序确认外弧，受阻不改道，停稳后计时结束。",
     "比较连续扫描中同一车面的位置，靠近时增大避让范围。",
     "检查制动终点、停车和交接期间的车流。有冲突时保持零指令，重新确认停稳。"
    ],
@@ -1900,12 +2017,22 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "hardware/src/sentry_real/real_nav/motion.py",
      "class NearView",
-     14
+     15
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/motion.py",
+     "def course_warning(",
+     310
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/formation.py",
+     "def visible_velocity(",
+     54
     ],
     [
      "hardware/src/sentry_real/real_nav/motion.py",
      "def observe_face(",
-     86
+     90
     ],
     [
      "src/sentry_navigation/src/face_motion.cpp",
@@ -1915,12 +2042,12 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "hardware/src/sentry_real/real_nav/motion.py",
      "def stop_conflict(",
-     230
+     234
     ],
     [
      "hardware/src/sentry_real/real_nav/motion.py",
      "def follow(",
-     357
+     461
     ],
     [
      "hardware/src/sentry_real/real_nav/protocol.py",
@@ -1944,11 +2071,21 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     "看门狗"
    ],
    "steps": [
-    "核对本次操作的授权和独立 IMU 时效。",
+    "驱动前可只读检查 /cmd_vel 订阅和发布冲突。驱动时核对授权和独立 IMU 时效。",
     "按采样时间与接收时间检查超时，失效后停车并撤销旧目标。",
     "按 gimbal_yaw 坐标系输出平移，所有角速度为零。"
    ],
    "refs": [
+    [
+     "hardware/tools/check.py",
+     "def inspect_cmd_vel(",
+     193
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/station.py",
+     "def publish_tf(",
+     360
+    ],
     [
      "hardware/src/sentry_real/real_nav/guard.py",
      "class ImuWatch",
@@ -1962,17 +2099,17 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "hardware/src/sentry_real/real_nav/guard.py",
      "def output(",
-     129
+     141
     ],
     [
      "hardware/src/sentry_real/real_nav/guard.py",
      "def inertial(",
-     184
+     199
     ],
     [
      "hardware/src/sentry_real/real_nav/guard.py",
      "def tick(",
-     189
+     204
     ]
    ],
    "more": null,
@@ -2193,7 +2330,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     "lock?interlock": "未锁止",
     "cross?interlock": "余量不足",
     "fold>lock": "机构反馈",
-    "raise>plan": "已抬升"
+    "raise>plan": "出口确认"
    }
   },
   "survey": {
@@ -2369,6 +2506,138 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
  },
  "changes": [
   [
+   "测评车外参",
+   "同步 MID360 驱动与 Point-LIO 光心位置",
+   "驱动对两路数据应用同一组安装角。四标仿真按实车配置布置传感器，地图按标定分开保存。",
+   "mid"
+  ],
+  [
+   "完整形态测评",
+   "四标专用速度规划与固定倾角视野复核",
+   "按场地轴线选车身朝向，比较三组弯道半径。沿曲率和制动距离限速，复查必经方向、指令和实测运动，终点释放输出后确认停稳。常规实车导航保留原限速。",
+   "fixed"
+  ],
+  [
+   "倒头接口核对",
+   "恢复旧车雷达逻辑帧，增加驱动前的只读接口检查",
+   "雷达与 IMU 固定在大 Yaw 上，倒头不改变它们的相对安装姿态。RViz 显示倒头参考模型，启动驱动前可查询速度接收节点。",
+   "lease"
+  ],
+  [
+   "四标绕行",
+   "实车 RViz 按六个位置生成连续绕行路径",
+   "按起点、四标中心和终点选点，逐段检查固定朝向净空。跟踪时依次核对外侧通过位置，受阻不跳标，终点停稳后显示用时。",
+   "fixed"
+  ],
+  [
+   "停车误差",
+   "按到达时的位姿时间离线核对停车位置",
+   "固定倒头平地测试使用 Gazebo 真值插值，分开计算目标停车误差与定位误差。未对齐的样本不外推，滚动交接不计停车。只读日志，不影响决策。",
+   "arrive"
+  ],
+  [
+   "固定倒头复测",
+   "扩大低位视野检查，增加受推后的停车保护",
+   "检查前方及两侧的观测时效，视野不足时平地目标速度上限降至 0.65 米每秒。相对接单时航向偏移超过 0.25 弧度就中止任务。平地逐点停车独立统计，不计作六洞通过。",
+   "risk"
+  ],
+  [
+   "固定朝向过洞",
+   "按实测朝向筛选可用洞口",
+   "固定倒头模式在规划和进洞前均检查投影宽度。坡前限速，出洞遇到台阶且后方已离开横梁时允许沿原通道短退一次。过洞评分独立检查锁止和出洞，离线统计平移与角速度。",
+   "cross"
+  ],
+  [
+   "固定倒头",
+   "仿真新增全程折叠、仅平移模式",
+   "通过 --fixed-fold 启用。节点不创建云台控制客户端，底盘角速度保持零。沿用定位、全局规划与制动预测。根据实际朝向核对洞宽，出洞保持锁止。只控制目标位置，盲区仍有碰撞风险。",
+   "control"
+  ],
+  [
+   "绕行视野",
+   "平地改道时兼顾旁车和前方的观测",
+   "旁车停车后可能重新启动。常规自转模式只在能自由回转并能安全滑行时，按旁车和行进方向调整低位雷达的朝向，不改变平移速度、洞口对齐或制动门槛。",
+   "risk"
+  ],
+  [
+   "离线复核",
+   "按任务边界区分折返和超时重试",
+   "route_audit 统计每个任务的重复过洞、首洞变化和回到原处的里程。遇到外部调度器重试时，失败与重试单独统计。只读已保存的记录，不影响导航决策。",
+   "plan"
+  ],
+  [
+   "接近保护",
+   "向丢失观测的来车靠近时提前复核制动",
+   "学习地图上的常规自转导航也检查有连续观测的来车。视野中断后，按观测年龄和滑行距离限制继续靠近，减速候选逐个检查。过洞、退让与停车流程不变。同一洞前的小幅绕行优先保留实时通路。",
+   "risk"
+  ],
+  [
+   "路径复核",
+   "比较可行的剩余路线和新的绕行路线",
+   "同一平地目标发生明显转向时，先用当前障碍栅格复核旧路径，再按换向损失决定是否保留。用运动轨迹估计短时冲突对选路的影响。两次搜索都使用原有停车投影，不因投影偏移跳过大幅改道复核。诊断增加剩余代价、冲突轨迹与时长。",
+   "plan"
+  ],
+  [
+   "动态选路",
+   "先比较交通等待与折返过洞的代价",
+   "在学习地图上用无车路线衡量进展，动态占用仍决定能走哪一段。换洞或回头代价过高时先尝试安全靠近，持续受阻后允许绕路。出洞保护覆盖两个方向，任务内保留各洞的方向和次数。可选 RM27_ROUTE_TRACE 只记录重规划，不改变决策。",
+   "plan"
+  ],
+  [
+   "无界面加速",
+   "脚本车共用一次仿真更新后的观测调度",
+   "fast-headless 关闭演示绘制，复用原有旁车里程计并由独立 C++ 进程记录评分数据。物理步长、传感器与导航判断不变。cuda-search 可选用 GPU 评分全局定位候选，主车默认使用 CPU。",
+   "scene"
+  ],
+  [
+   "长时定位评估",
+   "按控制周期导出定位状态与位姿时间",
+   "可选环境变量 RM27_LOCALIZATION_TRACE 指定本地 CSV 路径。记录定位器的状态、可信标志和导航可用性，使用位姿时间与独立保存的真值离线对齐。默认关闭，不影响控制决策。",
+   "pose"
+  ],
+  [
+   "出洞规划",
+   "减少同一目标下立即原洞折返",
+   "确认抬升后，若目标仍在出口前方，距出口 1 米内且未满 4 秒时暂时排除刚通过的洞。任务切换清除记录，对正失败的禁行规则优先。未修改折叠、避碰或任务时限。",
+   "raise"
+  ],
+  [
+   "十五车测试",
+   "保留高地、平地和封堵，降低车流密度",
+   "medium 场景在中央高地保留 4 台车，东西平地各 4 台，两台堵洞车横穿并驻留 2 秒。脚本车没有导航反馈，主车策略和验收不变。",
+   "scene"
+  ],
+  [
+   "洞口复测",
+   "过滤急刹前的旧洞壁观测，恢复短距离起步扫描",
+   "用缓存洞壁初始化对正前，核对采样时间和制动期间的横向位移。改道后，若底盘保持朝向且起步视野仍不足，允许云台独立扫描。折叠精度、停车确认、视野时效和超时限制不变。",
+   "align"
+  ],
+  [
+   "封堵测试",
+   "中央高地和两处洞口加入脚本车",
+   "加压场景使用 24 台验证车。8 台在中央平台，2 台在 2、3 号洞通道执行 4 秒周期封堵、持续封堵或外移后的 2 秒短时封堵。专用环线增加两个平地途经点，旁车运动不依赖主车反馈，主车的规划、视野保护与六洞标准不变。",
+   "scene"
+  ],
+  [
+   "压力测试",
+   "十台固定路线车独立往返",
+   "仿真演示新增独立的十车脚本，计时从首次派发开始。主车仅依赖自己的传感器。测试车不规划、不避让，真值由单独进程记录，仅用于离线评估。主车算法与控制参数不变。",
+   "scene"
+  ],
+  [
+   "五车录屏",
+   "错开 Gazebo 界面加载与主车生成",
+   "仅五车录屏推迟主车生成，收到三帧主车点云后再加入巡航车。点云可确认主车传感器工作，主车是否在画面中仍需检查 Gazebo 实体列表和录像。导航与控制决策不变。",
+   "sensor"
+  ],
+  [
+   "RViz",
+   "显示 V313 规划代价与动态占用",
+   "仿真界面读取规划器的静态代价和最近一次障碍栅格，叠加雷达点云、跟踪速度和主车控制指令。可视化仅在 GUI 演示开启，不改变规划、控制或实车接口。",
+   "cost"
+  ],
+  [
    "V313",
    "选用 V313，实车独立检查停车位和 IMU",
    "本交付对应 844c438。仿真核心与当时相同。实车接收去畸变点云，判断停车位是否仍会有旁车经过。实车速度发布器独立监听 IMU，数据失效会撤销当前目标，迟到的首帧、心跳或速度请求不能补回已过期的授权。",
@@ -2388,6 +2657,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
   ]
  ],
  "glossary": {
+  "换路迟滞": "当旁车暂时改变最短路线时，综合换路代价和已等待的时间再决定是否改道。",
   "ROS 2": "把传感器、算法和执行器连在一起的软件框架。它负责传递数据，具体怎么开车由导航程序决定。",
   "ROS 2 Action": "适合耗时任务的通信方式。发出目标后，可以持续接收进度、取消任务并取得结果。",
   "NavigateToPose": "一条导航任务的标准消息约定，包含希望车辆到达的位置和朝向。",
@@ -2520,9 +2790,17 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
   ]
  },
  "files": {
-  "config/navigation.yaml": "f213b7f46577fae8f5fd25070f01de9022ab7efa6a94eb9e7ba914cd5b31ddcf",
-  "evaluation/navigation/demo.py": "071d695ef70c9bb7fe1bd6706a0b9faf440c1e900654859cefb12fa152056bcf",
+  "config/navigation.yaml": "4abc9dd692dd1674a4991cd60f9560c4694b1da235a6dc5dd2cc566066add2d8",
+  "evaluation/formation/bridge.py": "a60fd5cc504fe45adc0dfb527740c091a632dc99f16c89672fe6f8db4fb18903",
+  "evaluation/formation/chart.py": "1aafb0c8d5e853910ca7260aa45b8009cd91318c71f3939ab044105e639945f3",
+  "evaluation/formation/field.py": "54103eba868c6a175412bb513f1b68a70b1fe5e5275a11ed2568e4fef1d42b6e",
+  "evaluation/formation/run": "fd42e40005ce8cdd61b688954f6b4ff5206bf2a44dd2800efb6861e78058e8fa",
+  "evaluation/formation/score.py": "71654fadb793b33ae6f05f722803129f81e73f708ab9441697152dd7c89f713c",
+  "evaluation/navigation/circuit.py": "7e74d9ddb395b08415d7f99137ed3e37321888ff209d780d27d344858523ec5d",
+  "evaluation/navigation/demo.py": "e191debb100d245bff345d0e4779b1a102512752a9d001bef89b1106108aa42a",
+  "evaluation/navigation/fixed_audit.py": "5280024c124967bdd842c060a5fb0ba4be908620722cb6c02d7110281fd576c3",
   "evaluation/navigation/run.py": "1610db8806cabb1aaa240f82aafba60f2bb26c9735e05e479380432cf8569b5e",
+  "hardware/real": "47954d9788b39e99c1e081a13ac9f64100dbc1c5795bacbc26bcd6463cc514cc",
   "hardware/src/point_lio/CMakeLists.txt": "a7cb49b93d76d7e8cf7249299822db6ccc55a35a95203056155fa2330c093810",
   "hardware/src/point_lio/include/adaptive_lio.hpp": "bf990cb0e89c8217f899639a7a3fe504eba5147ed1ef8be7aa672fd050cec06e",
   "hardware/src/point_lio/include/common_lib.h": "ea46dabf24b2029323620c38349c7159c6af198f18337735ac83a7b4ab0a43be",
@@ -2549,29 +2827,37 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
   "hardware/src/point_lio/src/preprocess.h": "5000378eddbe16c8e20ce11cc37567cb3d0b8cc495b1a41a69be86c9202e114b",
   "hardware/src/point_lio/src/startup_config.hpp": "296ed0a48894bdc67378c133aed0863f5ca070a4fd746ca1124be3bfd8550cbe",
   "hardware/src/sentry_real/CMakeLists.txt": "75cabb9043c3a2ca377987aa3fc3db1edb617b75ea77c546e95704fc8268f0d6",
-  "hardware/src/sentry_real/config/frontend.yaml": "081a6b3ab012a999ad6f7a5b5ee01838c5a9afe17e61184100166bda8784e05a",
-  "hardware/src/sentry_real/config/mid360_user_config.json": "2602b10aa094005fc2c40c868f0bee126d5cc3efbef45f62bfa5cdac0e37318e",
+  "hardware/src/sentry_real/config/frontend.yaml": "2b8da5ccba8f75859c3959297130c8584472af0bb674227fd82470cc27c30a8a",
+  "hardware/src/sentry_real/config/mid360_user_config.json": "a59d3f3d491f87c65f333886006972b04709c80746f00815f58a3193069b9779",
   "hardware/src/sentry_real/config/vehicle.yaml": "ea85865f254f33deb91f43c810b00df98db2e83122124f1f053ef101c361fd77",
   "hardware/src/sentry_real/core/V313.sha256": "85a9db1ee374f3b88ca6b4fcb1adb10145b9aeb4f5a523bf1c706dea89c36b58",
   "hardware/src/sentry_real/core/bindings.cpp": "148c3b4cd32106c7b71e371037ac7bf7dd787c93f08912949c7ab7ad87d49ac6",
   "hardware/src/sentry_real/core/voxels.hpp": "a1b6ec2309e17325e59c04e3e6af900b852d9a5ae8b23b9c764e025396edd49e",
-  "hardware/src/sentry_real/launch/real.launch.py": "8371f5481edb7f36ccd5d0fe5ca5713e0a0f976cc64d1332e603062378199a5c",
+  "hardware/src/sentry_real/launch/real.launch.py": "00c6c64c28d949b0c7b2242734afc0fb1f4b258d9619bd3438ae1b7bd487c419",
   "hardware/src/sentry_real/package.xml": "e1a71af1fa8d79864da2b03ec84e3c56aa8e3cec032517a12b2f94e54d24946c",
   "hardware/src/sentry_real/real_nav/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "hardware/src/sentry_real/real_nav/display.py": "30895c33014cb17f7827041099d0ef7925877f2b74afce6cb5db5ab2bb815408",
-  "hardware/src/sentry_real/real_nav/guard.py": "9061489ef6591bdaa238dc9db37c8592666ce3843c7099a6c464956929d24d18",
+  "hardware/src/sentry_real/real_nav/formation.py": "1085b08c98128d1b909242705aa65a54a557b4f32286244c8f2e7f44f5ce00ed",
+  "hardware/src/sentry_real/real_nav/guard.py": "525dc79030f6213f589011031f1ec9e2cab2ceeedd002ad969dad1bbde400a05",
   "hardware/src/sentry_real/real_nav/inputs.py": "c34b0c4de7e2e45e976961e66828bb388648702ce0d258277f4efb1643868406",
   "hardware/src/sentry_real/real_nav/localization.py": "38393ede35122e426db208c497158c23275bf5f960246c05d92a265d6213be72",
   "hardware/src/sentry_real/real_nav/maps.py": "48d6f78facf021b64908b2be74762dea4a86cd15bc3a531fa7d065d36232e152",
   "hardware/src/sentry_real/real_nav/model.py": "4bc3f3f281f117bdd2e44f5f887e8a26bf16e0f16d683fe256c2259f6af18d22",
-  "hardware/src/sentry_real/real_nav/motion.py": "f0eb447e42b6ba0c540b25a9dc421eaaf0cd835f820a63702c05c0a8acb4227b",
+  "hardware/src/sentry_real/real_nav/motion.py": "a9f57072a1721931dfe916b2e9e20912af1365d2bb31aa1e3a99914d7d3c2192",
   "hardware/src/sentry_real/real_nav/protocol.py": "a83a9867365f82a6490b1df9eefe481f319ee6cd464a2c45c05aabfb9e7821ef",
   "hardware/src/sentry_real/real_nav/report.py": "e2d6b29b7ec18286ed52b574687395b1b173c66bc18987a211a89ed86aab53ed",
-  "hardware/src/sentry_real/real_nav/settings.py": "1b73e44314617738eab3f3f390cda3d900b63452d35b32e9a59224bc3ac07a5d",
-  "hardware/src/sentry_real/real_nav/station.py": "52dda94346e7db7e4b645662d35ae7a3bf8fd9916b95ebdef617293899fa8cca",
+  "hardware/src/sentry_real/real_nav/settings.py": "9760d386f887cc33a25e1b175561a3324650d5fb585b15e27ad14fbb24315817",
+  "hardware/src/sentry_real/real_nav/slalom.py": "955a45b396befe7c60fc023bb04e86651ced58f839d6c6f737db0d92432fe34a",
+  "hardware/src/sentry_real/real_nav/station.py": "48a79690917cef460134cc2b36c2230cecb858fde8103ffd02a9975d32525601",
   "hardware/src/sentry_real/real_nav/volume.py": "650f1705829a56c6d8f8f26098e59944949b02ccf9c68a9428f20e9a7231f3c1",
   "hardware/src/sentry_real/scripts/real_guard": "56b8747a1c34752f6162d533a03a66af412257c1821693b06631b966a1b4a3bb",
   "hardware/src/sentry_real/scripts/real_station": "7dec97055d81a37a0ba9cd3eadb42dbba9afcd9a907dd0cdaaae29901bf73a9c",
+  "hardware/src/sentry_real_rviz/rviz/nav.rviz": "8043248834bd917e36a04058c60a3eb52c1a640bf397ed67976e6b81ba34acc6",
+  "hardware/src/sentry_real_rviz/rviz/visual.urdf": "4391c6fe7b3215b71507d33b55fec73efbaa67c7044c139f3b9a4140cd51d2bd",
+  "hardware/src/sentry_real_rviz/src/controls.cpp": "cfd8f3b14965ee53202e42e1b6475697561d7124cda6404ae48a2799226a2fcb",
+  "hardware/src/sentry_real_rviz/src/controls.hpp": "33d41b0095af6fe30cee1afac67c4646789d732ba8d26b86184e41bdee29a3fc",
+  "hardware/tools/check.py": "0719c54e4029ef75fdcc3a20e9f88a6b7c26a3227cf97e4e8839d94885e663d3",
+  "hardware/tools/pinned_core.sh": "8cfde37757b89460962e4bcbb42422efdc15e1bf05bfae22ea460024f65d2d3c",
   "hardware/tools/slam/check_slam.py": "2b8aa8e99af3fa0c57cdb6cb053e188d07dc1c78fe23ff0fac4260d23d80824e",
   "hardware/tools/slam/field_test.py": "543a3a75ce701c4e254546ae2508bb9504fb414540cb7a127ca3d2508ddecee6",
   "hardware/tools/slam/slam_export.py": "f937477ad536e411858fc7a176c216487bdced484efbd966690c02fc20677087",
@@ -2585,9 +2871,9 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
   "hardware/tools/slam/slam_real_export.py": "7224bfb5f878fcf1f0b681f8a75668207fdc943483d764075294281e9dd3d0fe",
   "hardware/tools/slam/slam_replay.py": "3c94ffd4cb38adcdd64a5f09667feb7f5c7c3ce391de4c5f22fe7477d464aafc",
   "hardware/tools/slam/slam_view.py": "34fae6152cb227de2a431154b487128524b4360cf1e65e28d956e1fe083dc4bd",
-  "launch/rmuc2027.launch.py": "2b793d27dec8586f7b0c81c8cecc126d4ecb759e97fd8c8f8f30e6445c4d71b8",
+  "launch/rmuc2027.launch.py": "42355608989c252ba941d22d43acb409660f8c1cbc7128cabf53e8c8bb00bee5",
   "simulation/revision": "1edb44fc722133114cb1fe8f1170d033a929aae68504a648541cd2f532eb32ab",
-  "src/sentry_navigation/CMakeLists.txt": "a8f33f7b34c01890fe638ccbece240838c99e45c2d4a16236de8f9190e5cf8d5",
+  "src/sentry_navigation/CMakeLists.txt": "a317d333ee64ee5a563ccfdcc9fe7f3891744b92f2b0fc30fb94d101cf080cb0",
   "src/sentry_navigation/include/sentry/arrival_drift.hpp": "99ced98ecd60d3c925d54248916021da0a1b6f727626ad5fb260d1100fb1a99a",
   "src/sentry_navigation/include/sentry/arrival_journal.hpp": "fd64366e5055533ee35a563681000f12b52e9c4e2eea3f8294c0be93044d3b37",
   "src/sentry_navigation/include/sentry/body_echo.hpp": "2adf9d8d93a712d0760392cc18f411840592425b12b40f03be11c13fec181de3",
@@ -2601,11 +2887,11 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
   "src/sentry_navigation/include/sentry/face_motion.hpp": "5aea287797593f9678fbb70dcc2d23e7b1e5bad43233b8ac3b72302e8debf242",
   "src/sentry_navigation/include/sentry/journal.hpp": "aa233ba107f7e35a5042bb8db127a1ca02eb12a2a877f794dc31fb5abd423870",
   "src/sentry_navigation/include/sentry/localizer.hpp": "c26a6e2965c342d8b3b238240afed3633d7acbb2ae8b6363dc88fb28b5a402ce",
-  "src/sentry_navigation/include/sentry/navigator.hpp": "d324d332d012123f18610c5bac80d972aa7cfeb59c7e4a9721e91bc03a918e15",
+  "src/sentry_navigation/include/sentry/navigator.hpp": "90e18eee32611b4e74b4e40d48107062a571a2f5d2808d26de92c6c862e67351",
   "src/sentry_navigation/include/sentry/online_map.hpp": "5931959c4f7f2892b3d8d70d67f57b8c126fff52d6a5ee53eede6ec0d748fd9e",
   "src/sentry_navigation/include/sentry/parking_strip.hpp": "c2604d53339878f56a1fc4a8faa39ca1d615cc8cf47127bc5348d76b5d830e98",
   "src/sentry_navigation/include/sentry/perception.hpp": "ed5f6e60c8cf912c0d09aec905a16b954775fb3d95440abd8986130f5485a55e",
-  "src/sentry_navigation/include/sentry/planner.hpp": "58ea32957c1fe2622c6945c7fea43f9185f867cc7472e6ba8c9606c4319a0b17",
+  "src/sentry_navigation/include/sentry/planner.hpp": "09e0fef83a2d3a9d9c1e36522209855b600820db53bcb8c41cee426361963fc1",
   "src/sentry_navigation/include/sentry/scan_pair.hpp": "18ee3ce54634faad5a31cf173155cbea247778a26f8fee527ffe990101caaa16",
   "src/sentry_navigation/include/sentry/spin.hpp": "a9d834cdea647116b11231204b740932974439a74ae503778b9cd3bdbf77b935",
   "src/sentry_navigation/include/sentry/survey.hpp": "1bfe6a4fc78fc64bff4855811fe46a55dc7d1d50ab5753a83876cf1353e4ee65",
@@ -2619,15 +2905,16 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
   "src/sentry_navigation/src/deskew.cpp": "9127f81e4af2a4a3db843d451946332d9b6b227f2675d177271c5d5607680b93",
   "src/sentry_navigation/src/estimator.cpp": "681146ac6b1b2e21e4cf333507961da83c7ef1210902c53418755c1338f53c5b",
   "src/sentry_navigation/src/face_motion.cpp": "9394f8a8d0d9e82a8311f919c7e230262455026bfb4252c05ea21f495594d374",
+  "src/sentry_navigation/src/fixed_drive.cpp": "cc59be343a1dce496145809c6f99d112c610b7b8495c1a727243b3dd4fd50cdc",
   "src/sentry_navigation/src/inspect.cpp": "e6c26f8012780d2e65a82bb494b7d0033081d32adf4c30e4ace4887dc7dbfba5",
   "src/sentry_navigation/src/localizer.cpp": "12829bd4bbb8cf25802ccab4f215198343f7dd4a58aebbf9fe7caefffbeb6e9d",
-  "src/sentry_navigation/src/navigator.cpp": "5dd15e6a4506545bc8bbaed448a6540058cb0b6e9fe825863dded0a64b901dcb",
-  "src/sentry_navigation/src/node.cpp": "4910b90850a457fe2879db7547d00ed4bc8347a8cc11776bfe9d59824602bb60",
+  "src/sentry_navigation/src/navigator.cpp": "f9609972cce888ef03343ece9c132450e0fdd37780e9070ed985270e6f50515f",
+  "src/sentry_navigation/src/node.cpp": "6ffec1e718da7f80882788b7ede41e9950074835f8fdc4efa99a04fcbce7f6aa",
   "src/sentry_navigation/src/online.cpp": "5840ad100e7e60b7ab5cb7fc262757e3afe3dc4f9c240cf00a3812fa2584d95d",
   "src/sentry_navigation/src/online_map.cpp": "f0e43ac1dfc2e3eeffa1a3aed4ba4cb9cc97ee060fdd61f5b9c0270d1262a564",
   "src/sentry_navigation/src/parking_strip.cpp": "4553dcd5c615c550a152f860415cc42e4849553790133c7af4564318349d720e",
   "src/sentry_navigation/src/perception.cpp": "7ddcc5964a476124c38c08db77e9d065a631f7264c48d8599ace437b1409cdbd",
-  "src/sentry_navigation/src/planner.cpp": "a5cc6621c8fbf6d6a498088f5c5645de393a669c5dacda16285e3a0202729afc",
+  "src/sentry_navigation/src/planner.cpp": "68e159cbab258c6942ea49a9f4d068b526b072c9b53830376352ea0f940a194e",
   "src/sentry_navigation/src/retrack.cpp": "6433e380ef6fb3bb7b4b4d14a0eccf6ade782d6bbf56ca296925c9442e413386",
   "src/sentry_navigation/src/scan_pair.cpp": "bd42bd3a1fa220d8569237f239acf0f1ad4ef3fab60821fd32a019db632b9b85",
   "src/sentry_navigation/src/search.cu": "b2c909dbde710f51e0ccf59fcdff1976dc4c28ef4b118bbcccb370461991f565",

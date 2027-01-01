@@ -1873,6 +1873,219 @@ Plan Planner::crossingStep(const V2& p,const V2& end,const V2& goal,
   return leg;
 }
 
+V2 Plan::bearing(const V2& p,size_t cursor) const {
+  if(cursor>=points.size()) return V2::Zero();
+  while(cursor+1<points.size() && (points[cursor].p-p).squaredNorm()<.85*.85) ++cursor;
+  const V2 step=points[cursor].p-p;
+  if(step.norm()>.20) return step.normalized();
+  return crossing?crossing->dir():V2::Zero();
+}
+
+void RouteMemory::crossed(const Passage& link,double t){
+  if(link.upright()) return;
+  for(auto& v:visits) if(v.gate==link.gate){
+    v={link.gate,v.count+1,link.dir(),t};
+    return;
+  }
+  visits.push_back({link.gate,1,link.dir(),t});
+}
+
+double RouteMemory::reverseCost(const Passage& link,double t) const {
+  for(const auto& v:visits)
+    if(v.gate==link.gate && link.dir().dot(v.direction)<-.5 && t>=v.time)
+      return std::min(12.,4.+2.*v.count)*std::clamp(1.-(t-v.time)/24.,0.,1.);
+  return 0.;
+}
+
+void RouteMemory::observe(double cost,double t){
+  if(best<0. || cost<best-.45){
+    best=cost;
+    improved=t;
+    turns=0;
+  }
+}
+
+void RouteMemory::turned(double t){
+  if(last_turn<0. || t-last_turn>8.) turns=0;
+  if(last_turn<0. || t-last_turn>.45){++turns;last_turn=t;}
+}
+
+void Planner::stabilize(Plan& next,const Plan* previous,size_t cursor,RouteMemory& memory,
+                        RouteDecision& d,const V2& p,const V2& goal,
+                        const std::vector<Track>& tracks,double t,int avoid,int excluded,
+                        double yaw,double goal_yaw,double elapsed){
+  d={};
+  d.tracks=int(tracks.size());
+  d.candidate=next.firstGate();
+  d.live=next.valid()?next.estimate:-1.;
+  const V2 heading=next.bearing(p);
+  if(previous){
+    d.old_gate=previous->firstGate();
+    d.old_cost=previous->estimate;
+    d.reversal=heading.dot(previous->bearing(p,cursor))<-.45;
+  }
+  if(cfg_.shortest || !cfg_.sweep || world_.mode!="adapted" ||
+     next.departure || next.approach || next.yielding ||
+     (next.crossing && next.crossing->upright()) ||
+     (!next.valid() && next.error!="NO_CONNECTION" && next.error!="GOAL_OCCUPIED") ||
+     (goal-p).norm()<1.5) return;
+  if(next.crossing) d.penalty=memory.reverseCost(*next.crossing,t);
+  if(tracks.empty() && excluded==avoid && d.penalty==0.) return;
+  // Compare like-for-like chords on the current grid. Never infer the old
+  // remaining cost by subtracting travelled distance from a past A* score.
+  // Only a complete, freely rotatable ground route can be retained.
+  if(previous && next.valid() && !next.crossing && !previous->crossing &&
+     !previous->yielding && !previous->approach && !previous->departure &&
+     !previous->lane && !previous->parked && !previous->around_lane &&
+     cursor<previous->points.size() && (previous->points[cursor].p-p).norm()<.24 &&
+     (previous->points.back().p-goal).norm()<.01 &&
+     heading.dot(previous->bearing(p,cursor))<.50){
+    auto price=[&](const Plan& route,size_t start,std::vector<V2>* path){
+      V2 a=p;
+      double cost=0.;
+      for(size_t i=start;i<route.points.size();++i){
+        const auto& b=route.points[i].p;
+        if((a-b).norm()<.10 && i+1<route.points.size()) continue;
+        cost+=lineCost(a,b,turning);
+        if(!std::isfinite(cost)) break;
+        if(path) path->push_back(b);
+        a=b;
+      }
+      return cost;
+    };
+    std::vector<V2> path{p};
+    const double old=price(*previous,cursor,&path);
+    if(std::isfinite(old) && path.size()>1){
+      d.remaining=old;
+      const double fresh=price(next,0,nullptr);
+      if(std::isfinite(fresh) && old<fresh+(d.reversal?.85:.40)){
+        auto checked=smooth(path);
+        if(!checked.empty() && !yieldPoint(checked,tracks,t)){
+          next.points=std::move(checked);
+          next.estimate=old;
+          next.lane.reset();
+          d.reason="retain";
+          return;
+        }
+      }
+    }
+  }
+  if(next.valid() && !next.crossing && !d.reversal && d.live<4.) return;
+
+  // A return trip has a bounded switching cost, even when it is the
+  // static shortest path. Only one exclusion is supported by the search.
+  if(d.penalty>0. && excluded<0){
+    auto alt=plan(p,goal,tracks,t,d.candidate,yaw,goal_yaw,elapsed);
+    const double other=alt.crossing?memory.reverseCost(*alt.crossing,t):0.;
+    if(alt.valid() && alt.estimate+other<d.live+d.penalty){
+      next=std::move(alt);d.reason="alternate";return;
+    }
+  }
+
+  // A second search supplies a price and candidate stops only. The failed
+  // gate stays excluded, but a just-cleared gate must not inflate this price.
+  const auto reference=plan(p,goal,{},t,avoid,yaw,goal_yaw,elapsed);
+  obstacles(p,goal,tracks,t);
+  if(!reference.valid() || reference.approach || reference.departure ||
+     (reference.crossing && reference.crossing->upright())) return;
+  d.base=reference.estimate;
+  d.reference=reference.firstGate();
+  memory.observe(d.base,t);
+  d.idle=t-memory.improved;
+
+  // Compare the price of a topology change against waiting for another
+  // exposure. The timeout is anchored to meaningful improvement, never to
+  // the new observation, the identity of a track or the last WAIT transition.
+  const bool switches=d.candidate!=d.reference;
+  const bool back=heading.dot(reference.bearing(p))<-.35;
+  const bool loop=memory.turns>=2 && t-memory.last_turn<8.;
+  const double turn=(d.reversal || back)?.85:0.;
+  const double excess=d.live-d.base+d.penalty+turn;
+  if(!switches && next.valid() && !back && !d.reversal && !loop) return;
+  // A local bend on the way to the same required portal does not justify
+  // marching back toward an occupied static chord. Keep the freshly
+  // planned bypass unless it costs more than another mechanism cycle.
+  if(!switches && d.candidate>=0 && d.penalty==0. && !loop &&
+     d.live-d.base<cfg_.handshake_cost) return;
+
+  // Estimate when a moving disk leaves each affected point along the
+  // reference, relative to the earliest arrival there. This is a price
+  // signal only. The search and the braking rollout keep the entire mask.
+  for(const auto& o:tracks){
+    if(o.surface() || o.unseen || o.hits<3 || t<o.stamp || t-o.stamp>.45 ||
+       o.v.squaredNorm()<.04) continue;
+    const double radius=o.radius+kRadius+.11;
+    const V2 center=o.position(t);
+    for(const auto& q:reference.points){
+      const double arrival=q.s/cfg_.speed;
+      const double horizon=1.45-(t-o.stamp);
+      if(arrival>horizon) break;
+      const V2 delta=q.p-center;
+      const double speed2=o.v.squaredNorm();
+      const double closest=delta.dot(o.v)/speed2;
+      const double chord2=radius*radius-(delta-closest*o.v).squaredNorm();
+      if(chord2<=0.) continue;
+      const double half=std::sqrt(chord2/speed2);
+      if(closest-half>horizon || closest+half<0.) continue;
+      const double delay=std::max(0.,std::min(horizon,closest+half)-arrival);
+      if(delay>d.conflict){d.conflict=delay;d.blocker=o.id;}
+    }
+  }
+  const double wait_cost=d.conflict+(switches?.85:1.5);
+  if(next.valid() && excess<wait_cost) return;
+  const double saving=next.valid()?excess:6.;
+  // Reserve time for the live alternative before the unchanged task limit.
+  d.budget=std::min(std::clamp(.70*saving+(loop?2.:0.),1.,14.),
+                    std::max(0.,72.-(elapsed-d.idle)-std::max(0.,d.live)));
+  if(d.idle>=d.budget){d.reason="release";return;}
+
+  // A reservation behind a required portal must not send us to a distant
+  // entrance. Recheck both pads, the throat and the approach with the
+  // original goal's head-on reservations still active.
+  if(reference.crossing && d.reference!=excluded && d.reference!=d.candidate){
+    const auto& link=*reference.crossing;
+    const int exit=world_.cell(link.exit);
+    if(open(exit) && extra_[exit]==0. && (goal-link.exit).norm()>1.8){
+      auto leg=search(p,link.exit,tracks,t,excluded,yaw,link.heading(),elapsed);
+      if(leg.valid() && !leg.approach && !leg.departure && leg.crossing &&
+         (leg.crossing->entry-link.entry).norm()<.05 && leg.estimate<=d.base+1.){
+        leg.estimate=std::max(leg.estimate,d.base);
+        next=std::move(leg);d.reason="gate_leg";return;
+      }
+    }
+  }
+  // Find a stopping point on the near side. Do not drive a stale path,
+  // skip a reserved cell, or use a partial approach to authorize folding.
+  // Leave the ordinary WAIT controller in charge of local escape if no
+  // verified forward step remains.
+  const auto& w=world_;
+  std::optional<V2> stop;
+  for(const auto& q:reference.points){
+    if(q.s>3.2) break;
+    const int i=w.cell(q.p);
+    if(!open(i) || !spinSegment(p,q.p)) break;
+    if(q.s<.65 || extra_[i]>.12 || w.clearance[i]<kRadius+.10 ||
+       w.terrain[i].slope>.055 || (goal-q.p).norm()<.6 ||
+       (reference.crossing && (reference.crossing->entry-q.p).norm()<.65)) continue;
+    stop=q.p;
+  }
+  if(stop){
+    auto leg=search(p,*stop,tracks,t,excluded,yaw,yaw,elapsed);
+    if(leg.valid() && !leg.crossing && !leg.approach && !leg.departure &&
+       leg.points.back().s<=1.35*(*stop-p).norm()+.10){
+      leg.yielding=true;
+      leg.lane.reset();
+      leg.estimate=d.base;
+      next=std::move(leg);d.reason="stage";return;
+    }
+  }
+  if(next.valid()){
+    next={};
+    next.error="NO_CONNECTION";
+    d.reason="wait";
+  }
+}
+
 bool ReversingLane::separates(const V2& from,const V2& goal,double t) const {
   const double length=(b-a).norm();
   if(!(stamp>=0. && t>=stamp && t-stamp<=Track::return_time &&
@@ -2024,6 +2237,9 @@ Plan Planner::search(const V2& start_pose,const V2& destination,const std::vecto
     if(id<0) continue;
     const auto& link=links_[id];
     if(!link.upright() && link.gate==avoid_gate) continue;
+    // A fixed chassis cannot turn into diagonal gaps or narrow portals.
+    if(cfg_.fixed_fold && (link.upright() ||
+       axialSupport(start_yaw-link.heading())+.015>=.5*w.gates[link.gate].width)) continue;
     const int j=w.cell(link.exit);
     if(!open(j)) continue;
     double length=(link.exit-link.entry).norm();

@@ -47,6 +47,8 @@ bool Navigator::accept(Goal goal,double now){
   step_={};
   requested_=goal.p;
   goal.p=*terminal;
+  recent_exit_={};
+  route_memory_={};
   goal_=goal; began_=now; avoid_=-1; left_=0.; last_.setZero();
   // A new destination cannot release the current heading or low roof.
   if(transit_ && committed()) set(phase_,now);
@@ -138,6 +140,7 @@ bool Navigator::canReviseMap() const{
 }
 void Navigator::refreshMap(double now){
   island_={};
+  route_memory_={};
   planner_.refresh();
   if(goal_) set(Phase::plan,now);
 }
@@ -160,7 +163,10 @@ bool Navigator::wantSweep() const{
   // The spin monitor remembers successful rotations earlier in the run.
   // It cannot see an occluded short exit for us. If the chassis lacks room
   // to spin, allow a stationary sensor sweep after the raise handshake.
-  if(phase_==Phase::drive && !transit_ && view_wait_>=0 && spin_command_==0)
+  // LOOK can end on a spin-clear cell less than a cruise length from
+  // staging. There DRIVE holds the chassis facing the passage. A pending
+  // view still needs an independent sweep, even with a crossing planned.
+  if(phase_==Phase::drive && view_wait_>=0 && spin_command_==0)
     return true;
   if(phase_==Phase::wait) return spin_.failedSince(entered_);
   return view_wait_>=0 && spin_.failedSince(view_wait_);
@@ -273,9 +279,13 @@ void Navigator::centre(const Motion& m,const Aperture& view,const Gate& gate,dou
     }
   }
   if(view.recent(m.t) && view.relative_t>last_wall_){
+    // The perception cache can outlive a rapid brake. Seeding from its
+    // extrapolation can put every subsequent fresh wall outside the 7 cm
+    // innovation gate. Verify displacement before accepting a cached fix.
+    const bool cached=view.t!=view.relative_t || m.t-view.relative_t>.175;
     if(phase_==Phase::align && last_wall_<0. &&
-       (cfg_.field_grade?!approachWall(view,m.t,projected,speed):
-                         check_wall_ && !initialWall(view))){
+       ((cfg_.field_grade || cached)?!approachWall(view,m.t,projected,speed):
+                                      check_wall_ && !initialWall(view))){
       // Continue approaching the mapped staging point. Withhold the fold
       // until an independent close view confirms the lateral reference.
       if(view.relative_t>pending_wall_){
@@ -1314,6 +1324,19 @@ std::optional<ParkingView::Watch> ParkingView::approach(
 }
 
 bool Navigator::risk(const Motion& m,const V2& cmd,const std::vector<Track>& tracks,double t) const {
+  // A clipped side can erase half the apparent speed before several
+  // missed exposures. The standard spinning chassis also needs the
+  // blind-approach veto used by the field controller. Test each speed
+  // fraction separately, never veto an escape or a passage on this basis.
+  if(!cfg_.field_grade && cfg_.sweep && w_.mode=="adapted" && phase_==Phase::drive &&
+     !near_walls_ && !plan_.parked && !plan_.departure && !plan_.approach &&
+     !cmd.isZero()){
+    const double delay=cfg_.drive_delay+std::clamp(t-m.t,0.,.06);
+    for(const auto& o:tracks)
+      if(o.id>0 && o.hits>=5 && !o.unseen && o.radius>=.30 &&
+         o.v.squaredNorm()>.28*.28 && (m.base.xy()-o.p).dot(o.v)>0. &&
+         TrafficView::closingBlind(m,o,cmd,t,delay)) return true;
+  }
   // Roll out the chassis response and braking segment in the same time
   // coordinates as each moving object, including measurement age.
   V2 v=m.velocity.head<2>(),p=m.base.xy();
@@ -1521,6 +1544,7 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
   if(!g.connected || t-scene.stamp>.36) {
     hold(); detail_="STALE_INPUT";return cmd;
   }
+  if(cfg_.fixed_fold) return fixedDrive(m,scene,g,t,dt,tracks);
   if(stopped_observation_){
     auto& watch=*stopped_observation_;
     if(phase_==Phase::plan && !near_walls_ && !transit_ && g.raisedForView() &&
@@ -2116,14 +2140,28 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
         !plan_.parked && watch_start_<0. && xy<.045 && goalOffset()<.0001;
     const auto* lane=price_traffic?reversal_.lane(t):nullptr;
     const auto section=price_traffic && !lane?reversal_.repeatedSection(t):std::nullopt;
-    auto next=planner_.plan(p,goal_->p,tracks,t,avoid_,m.base.heading(),goal_->yaw,
+    const int excluded_gate=recent_exit_.exclusion(p,t,avoid_);
+    auto next=planner_.plan(p,goal_->p,tracks,t,excluded_gate,m.base.heading(),goal_->yaw,
                             t-began_,section?&*section:lane);
+    const Plan* prior=phase_==Phase::drive && plan_.valid()?&plan_:nullptr;
+    decision_={};
+    decision_.tracks=int(tracks.size());
+    decision_.candidate=next.firstGate();
+    decision_.live=next.valid()?next.estimate:-1.;
+    decision_.reason="special";
+    // The normal terminal projection can move a goal by millimetres.
+    // Compare both searches at the same projected pose. Docking, withdrawal
+    // and the specialised crossing manoeuvres retain their own arbitration.
+    if(!near_walls_ && !withdrawing && withdrawal.isZero() && watch_start_<0. &&
+       !next.around_lane && !plan_.parked)
+      planner_.stabilize(next,prior,cursor_,route_memory_,decision_,p,goal_->p,tracks,
+                         t,avoid_,excluded_gate,m.base.heading(),goal_->yaw,t-began_);
     // A neighbouring parked body can block rotation without covering
     // the requested pose. Keep goal_ unchanged. Use the normal full
     // footprint planner up to the pivot and only slide after alignment.
     if(next.error=="GOAL_OCCUPIED" && goalOffset()<.0001 && !near_walls_){
       if(auto face=planner_.beside(goal_->p,goal_->yaw,tracks,t)){
-        auto staged=planner_.plan(p,face->pivot,tracks,t,avoid_,m.base.heading(),goal_->yaw,t-began_);
+        auto staged=planner_.plan(p,face->pivot,tracks,t,excluded_gate,m.base.heading(),goal_->yaw,t-began_);
         if(staged.valid() && !staged.approach && !staged.yielding){
           staged.approach=face->pivot;
           staged.parked=face;
@@ -2141,7 +2179,7 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
         (next.crossing->grade_cost>0. || changing_gate) && !next.yielding && !next.approach;
     if(cfg_.field_grade && (next.error=="GOAL_OCCUPIED" || remote) && !near_walls_ &&
        !plan_.parked && goalOffset()<.0001 && !tracks.empty()){
-      auto stage=planner_.busyApproach(p,goal_->p,tracks,t,avoid_,m.base.heading(),goal_->yaw,t-began_);
+      auto stage=planner_.busyApproach(p,goal_->p,tracks,t,excluded_gate,m.base.heading(),goal_->yaw,t-began_);
       if(stage.valid() && (!remote || (stage.crossing && !stage.yielding &&
           stage.crossing->gate!=next.crossing->gate && stage.estimate<=next.estimate+.55)))
         next=std::move(stage);
@@ -2195,7 +2233,7 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
         };
         if(start>=0 && level(p) && level(goal_->p) && level(end) &&
            planner_.spinSegment(p,p+.23*v) && planner_.spinSegment(p,end)){
-          auto leg=planner_.plan(p,end,tracks,t,avoid_,m.base.heading(),m.base.heading(),t-began_);
+          auto leg=planner_.plan(p,end,tracks,t,excluded_gate,m.base.heading(),m.base.heading(),t-began_);
           if(leg.valid() && !leg.crossing && !leg.approach && !leg.departure &&
              leg.points.back().s<=(end-p).norm()+.10 &&
              std::all_of(leg.points.begin(),leg.points.end(),[&](const auto& a){return level(a.p);})){
@@ -2294,7 +2332,7 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
                 CrossingQueue::levelWheels(w_,q);
         }
         if(level){
-          auto leg=planner_.plan(p,stage->end,tracks,t,avoid_,m.base.heading(),m.base.heading(),t-began_);
+          auto leg=planner_.plan(p,stage->end,tracks,t,excluded_gate,m.base.heading(),m.base.heading(),t-began_);
           if(leg.valid() && !leg.crossing && !leg.yielding && !leg.approach && !leg.departure &&
              leg.points.back().s<=delta.norm()+.001 && planner_.spinSegment(p,stage->end)){
             leg.yielding=true;
@@ -2357,6 +2395,8 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
         return cmd;
       }
     }
+    if(prior && next.valid() && !next.yielding &&
+       prior->bearing(p,cursor_).dot(next.bearing(p))<-.45) route_memory_.turned(t);
     plan_=std::move(next);
     cursor_=0;
     if(!plan_.disconnected) island_={};
@@ -4091,6 +4131,8 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
         // and a long return to the yaw stop at the following gate.
         turn_point_=p;last_look_=t;
       }
+      recent_exit_.remember(*transit_,t);
+      route_memory_.crossed(*transit_,t);
       transit_.reset(); set(Phase::plan,t);
       cmd.world.setZero();cmd.yaw_rate=0.;
     }
@@ -4354,6 +4396,20 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
     if(detail_=="TRAFFIC_VIEW" || detail_=="LANE_VIEW" || detail_=="RETREAT_VIEW" ||
        detail_=="CHECK_AHEAD")
       detail_.clear();
+    // A ground bypass can put a stopped car beside the new bearing.
+    // Keep the low lidar sector on both while the car can restart.
+    // Change only yaw within the existing full-turn and coasting envelope.
+    if(!cfg_.field_grade && cfg_.sweep && w_.mode=="adapted" && phase_==Phase::drive &&
+       !transit_ && !watch_ && !limited_spin_ && !near_walls_ && !grade_turn_ &&
+       !capture_view && !hold_travel_heading && !plan_.parked && !plan_.approach &&
+       !plan_.departure && !plan_.yielding && !cmd.rest && view_wait_<0. &&
+       xy<.045 && g.raisedForView() && !g.spinning && left_>1.25 && cmd.world.norm()>.25 &&
+       std::any_of(tracks.begin(),tracks.end(),[&](const Track& o){
+         return o.id>0 && !o.unseen && o.hits>=5 && o.radius>=.32 &&
+                t>=o.stamp && t-o.stamp<.40 && (p-o.p).squaredNorm()<2.30*2.30;
+       }) && roomToSpin() && planner_.spinSegment(p,p+.30*v)){
+      if(auto rate=TrafficView::rate(m,cmd.world,tracks,t)) cmd.yaw_rate=*rate;
+    }
     if(cfg_.field_grade && phase_==Phase::drive && !plan_.parked &&
        !cmd.rest && cmd.world.norm()>.12){
       const double latency=cfg_.drive_delay+std::clamp(t-m.t,0.,.06);

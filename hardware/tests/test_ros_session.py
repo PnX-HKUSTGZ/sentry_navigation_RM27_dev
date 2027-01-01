@@ -27,7 +27,7 @@ def test_epoch():
 
 
 class Rig:
-    def __init__(self, folder, mode, live, *, rviz_lite=False, raw=False):
+    def __init__(self, folder, mode, live, *, rviz_lite=False, raw=False, trial_speed=0., trial_braking=0., vehicle=None):
         assert os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") == "LOCALHOST"
         assert int(os.environ["ROS_DOMAIN_ID"]) >= 100
         self.token = ""
@@ -48,7 +48,11 @@ class Rig:
                 "-p",
                 "directory:=" + str(folder),
                 "-p",
-                "vehicle:=" + str(ROOT / "src/sentry_real/config/vehicle.yaml"),
+                "trial_braking:=" + str(float(trial_braking)),
+                "-p",
+                "trial_speed:=" + str(float(trial_speed)),
+                "-p",
+                "vehicle:=" + str(vehicle or ROOT / "src/sentry_real/config/vehicle.yaml"),
                 "-r",
                 "/cmd_vel:=" + sink,
                 "-p",

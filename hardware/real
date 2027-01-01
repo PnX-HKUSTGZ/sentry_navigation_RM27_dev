@@ -7,15 +7,18 @@ helptext() {
   cat <<'HELP'
 ./real build [--gui-test] [--cpu]      # 低内存编译可在前面加 JOBS=1
 ./real check [NAME] [--field]          # 仅检查本机，可选地图与现场网卡
+./real check --cmd-vel                 # 驱动关闭时只读检查 ROS 速度接口
 ./real report                          # 查看最近一次现场运行摘要
 ./real test                            # 算法和 ROS 回归，不连接实车
 ./real test-sensors [--loop]           # 合成 MID360 和 IMU，运行实际 Point-LIO
 ./real test-stack [--lite]             # 本机隔离启动 RViz、前端和工作站并测量资源
 ./real test-gui [--rolling]            # 需图形桌面，先 build --gui-test
 ./real map NAME [--lite] [--external-driver]
-./real nav NAME [--lite] [--drive] [--external-driver] [--cpu]
+./real nav NAME [--formation=MPS] [--trial-braking=MPS2] [--lite] [--drive] [--external-driver] [--cpu]
 
 地图放在 maps/NAME 下。建图全程手控，导航默认只预览。
+--formation=MPS 专用于封闭场地四标测评，显式指定限速（0 < MPS ≤ 3）。
+--trial-braking=MPS2 填写实测可保证的制动减速度，仅测评使用。
 --drive 才会启用速度出口，停稳锁向、选点并发送目标后才能行驶。
 --external-driver 复用正在运行的 Livox 驱动。
 HELP
@@ -94,12 +97,23 @@ if [[ -z "$name" || "$name" == -* || "$name" == *[^[:alnum:]_-]* ]];then
   echo "地图名只用文字、数字、下划线或短横线，不能以短横线开头" >&2; exit 2
 fi
 shift 2
+trial_speed=0.0
+trial_braking=0.0
 drive=false
 frontend=internal
 cuda=true
 lite=false
 for opt in "$@";do
   case "$opt" in
+    --trial-braking=*)
+      trial_braking=${opt#*=}
+      if [[ ! "$trial_braking" =~ ^[0-9]+([.][0-9]+)?$ ]]; then helptext; exit 2; fi;;
+    --formation=*)
+      trial_speed=${opt#*=}
+      if [[ "$mode" != nav || ! "$trial_speed" =~ ^[0-9]+([.][0-9]+)?$ ]] ||
+         ! /usr/bin/python3 -c 'import sys;sys.exit(not 0<float(sys.argv[1])<=3)' "$trial_speed"; then
+        echo "测评限速需要大于 0 且不超过 3 m/s" >&2; exit 2
+      fi;;
     --drive) drive=true;;
     --cpu) cuda=false;;
     --lite) lite=true;;
@@ -121,4 +135,4 @@ exec 9>.work/real.lock
 flock -n 9 || { echo "此目录已有一个建图或导航会话" >&2; exit 1; }
 exec ros2 launch sentry_real real.launch.py mode:="$mode" directory:="$PWD/maps/$name" \
   reports:="$PWD/reports" \
-  drive:="$drive" frontend:="$frontend" cuda:="$cuda" lite:="$lite" config:="$PWD/src/sentry_real/config"
+  drive:="$drive" trial_speed:="$trial_speed" trial_braking:="$trial_braking" frontend:="$frontend" cuda:="$cuda" lite:="$lite" config:="$PWD/src/sentry_real/config"

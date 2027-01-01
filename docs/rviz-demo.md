@@ -76,3 +76,17 @@ nvidia-smi
 - [RViz 配置](../config/navigation.rviz)使用标准工具向 `/goal_pose` 或 `/clicked_point` 发布目标。[转换节点](../evaluation/navigation/demo.py)只接受 `map` 坐标系，调用 `/navigate_to_pose`。它将导航先验发布到 `/map`，根据 `/sentry/status` 显示车辆与动作状态。规划线订阅 `/sentry/path`。
 - 提示已有仿真运行时，先结束上一场。不要另开默认 ROS 域的 RViz，本次进程共享启动器分配的独立 ROS 域和 Gazebo 分区。
 - Gazebo 窗口卡顿时可改用 `--rviz-only`。若一直无法定位，检查 Gazebo 是否暂停，再查看 `.work/demo/nav.log`、`.work/demo/sim.log` 和 `.work/demo/rviz.log`。这些日志按程序名覆盖。RViz 若提示 GLSL 纹理采样器错误，先核对地图是否正常显示。本机测试出现过该提示，地图显示与两种发点操作均正常。
+
+## 查看 V313 的计算结果
+
+改动后先运行 `./tools/nav compile`，再运行 `./tools/nav demo`。普通界面可以在 Displays 中逐层开关，录屏时隐藏侧栏。所有显示只用于观察。导航节点的 `show_planner_layers` 默认关闭，图形演示只给主车开启。
+
+| 图层 | 来源与读法 |
+|---|---|
+| S1 LiDAR | 蓝点来自主车 `/velodyne_points`，使用估计位姿 TF。显示最近 0.12 秒的扫描，折叠时视场会变。 |
+| Static planning cost and inflation | `/sentry/base_cost` 取自规划器初始化的 `cost_`。黑色地图障碍保留底色，青色为普通直立栅格不可用区，紫红渐变为高于开阔平地的代价，包含净空、坡度和地形影响。过洞另有专用通道。 |
+| Dynamic obstacle inflation | `/sentry/obstacle_cost` 显示最近一次规划计算留下的 `extra_`。红色为禁止进入，渐变为绕行代价。界面每隔至少 0.15 仿真秒采样，任务不活跃时清空。重规划之间该快照可能滞后于实时跟踪，也可能包含候选路线的计算结果。 |
+| Current route | 青绿线是 `/sentry/path` 中的当前规划段，橙色箭头是目标。绿色箭头按主车地图系速度指令乘以 0.5 秒绘制，蓝色箭头表示车头。 |
+| Tracks | 玫红圈表示 S1 跟踪的目标半径，线段表示跟踪速度乘以 0.5 秒。巡航车的独立定位箭头与 S1 观测分开绘制。 |
+
+两张栅格按 RViz costmap 色标量化，颜色不表示概率。上方显示动作、洞号和每圈覆盖进度。右侧读数取自 `/sentry/status`，包含定位状态、匹配分数、估计平移速度、扫描处理和规划耗时、当前段剩余距离、跟踪目标数和控制原因。匹配分数不能直接换算成定位误差。膨胀层不包含独立的制动校验、所有车身姿态或任务交接保护。

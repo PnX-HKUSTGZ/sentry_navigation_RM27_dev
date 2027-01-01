@@ -1,5 +1,9 @@
 ## 1. Overview
 
+**完整形态测评**　[固定倾角与高速跟踪](hardware/docs/formation.md) ·　[RViz 六点选取、路线预览和计时](hardware/docs/slalom.md)
+
+**固定倒头实验**　[约束、复现与测试结果](docs/fixed-fold.md) · 仿真主车使用 `--fixed-fold`，仅输出 XY 平移。
+
 PnX 哨兵导航 RM27 赛季开发仓（ROS 2 Jazzy / Livox MID360 / Gazebo Harmonic）
 
 本仓库沿用 [RM27 旧导航工程](https://github.com/PnX-HKUSTGZ/sentry_navgation_RM27) 的仿真场地、机器人模型和传感器接口。定位、感知、规划与控制由 [sentry_navigation](src/sentry_navigation) 实现，通过 `/navigate_to_pose` 接收目标点。该接口用于 RMUC 2027 仿真。车载电脑使用独立的 [实车工作区](hardware/README.md)，支持 [手控 SLAM 建图](hardware/SLAM.md)、重定位和固定朝向选点导航。
@@ -82,14 +86,13 @@ PnX 哨兵导航 RM27 赛季开发仓（ROS 2 Jazzy / Livox MID360 / Gazebo Harm
 
 #### 2.2.1 Create Workspace
 
-用 Git 获取本次发布的 V313。已有仓库时，先保存本地改动，再用 `git fetch origin --tags` 获取版本标签。
+已有本地 V313 工作区可直接进入构建步骤。使用完整源码包时，在空目录下校验并解压。车载电脑只需单独的实车包。
 
 ```bash
-git clone --branch RMUC2027-V313 --single-branch https://github.com/PnX-HKUSTGZ/sentry_navigation_RM27_dev.git
-cd sentry_navigation_RM27_dev
+sha256sum -c RMUC2027-V313.tar.gz.sha256
+tar -xzf RMUC2027-V313.tar.gz
+cd RMUC2027-V313
 ```
-
-车载电脑可直接跳到[手控建图与实车导航](#hardware)，无需安装 Gazebo。使用独立车载源码包时按[离线部署说明](hardware/README.md)解压。
 
 #### 2.2.2 Build
 
@@ -175,7 +178,6 @@ TRAIN=.work/runs/训练批次目录/01
 cd hardware
 JOBS=2 ./slam build --cpu
 ./slam check
-./real test
 ./slam test
 ```
 

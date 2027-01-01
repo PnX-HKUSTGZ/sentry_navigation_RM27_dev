@@ -16,8 +16,11 @@ def main():
         for i, name in enumerate(sys.argv[2:]):
             prefix = "/" + name if name else ""
 
-            def pose(msg, k=i):
-                print(json.dumps([k, *xy_time(msg)]), file=out)
+            def pose(msg, k=i, include_height=name.startswith("shuttle_")):
+                row = [k, *xy_time(msg)]
+                if include_height:
+                    row.append(msg.pose.pose.position.z)
+                print(json.dumps(row), file=out)
 
             def status(msg, k=i):
                 s = json.loads(msg.data)
@@ -28,6 +31,9 @@ def main():
                     file=out,
                 )
 
+            if name.startswith("shuttle_"):
+                node.create_subscription(Odometry, prefix + "/odometry", pose, qos_profile_sensor_data)
+                continue
             node.create_subscription(
                 Odometry, prefix + "/ground_truth/odometry", pose, qos_profile_sensor_data
             )

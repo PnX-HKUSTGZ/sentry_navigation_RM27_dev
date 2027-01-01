@@ -1,5 +1,7 @@
 #pragma once
 #include <QJsonObject>
+#include <QJsonArray>
+#include <QDoubleSpinBox>
 #include <QLabel>
 #include <QPointF>
 #include <QPointer>
@@ -24,6 +26,7 @@ class Goal : public rviz_common::Tool {
   void activate() override;
   void deactivate() override;
   void measure();
+  bool repeat = false;
   void abortMeasure();
   int processMouseEvent(rviz_common::ViewportMouseEvent&) override;
  Q_SIGNALS:
@@ -53,6 +56,11 @@ class Controls : public rviz_common::Panel {
   void choose(double x, double y);
   void clearTarget();
   void commit();
+  void courseChanged();
+  QJsonObject request(const QString& op) const;
+  QPushButton *course_ = nullptr, *undo_ = nullptr;
+  QDoubleSpinBox* radius_ = nullptr;
+  QJsonArray marks_;
   void send(const QString& op);
   void publish(const rclcpp::Publisher<String>::SharedPtr& pub, QJsonObject fields);
   void showTarget(bool visible);

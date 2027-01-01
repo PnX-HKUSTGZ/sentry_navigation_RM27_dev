@@ -1,0 +1,31 @@
+#!/bin/bash
+set -eo pipefail
+here=$(realpath "$(dirname "$0")")
+if [[ ! ${1:-} =~ ^[a-zA-Z0-9_-]+$ || ! ${2:-30} =~ ^-?30$ ]]; then echo "run NAME [-30|30]" >&2; exit 2; fi
+mkdir -p "$here/../../.work/formation/$1"
+cd "$here/../../.work/formation/$1"
+exec 8>.lock
+flock -n 8
+root=$(realpath ../../..)
+source "$root/simulation/profile.bash"
+source /opt/ros/jazzy/setup.bash
+source "$cache/install/local_setup.bash"
+rm27_configure_transport
+export GZ_IP=127.0.0.1 GZ_PARTITION=slalom_$$_$RANDOM ROS_DOMAIN_ID=$((120+RANDOM%50)) ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST OPENBLAS_NUM_THREADS=1 ROS_LOG_DIR="$PWD/ros"
+
+source "$root/hardware/install/local_setup.bash"
+export PYTHONPATH="$root/hardware/src/sentry_real:$root/hardware/tests:$PYTHONPATH"
+export TILT=${2:-30}
+export TOP=${TOP:-3.0}
+python3 "$here/field.py"
+setsid ros2 launch "$PWD/race.launch.py" gui:=false gimbal_panel:=false hardware_acceleration:=false use_ground_truth_odom:=false >"$1.log" 2>&1 &
+pid=$!
+stop_world() {
+    kill -INT -- -"$pid" 2>/dev/null || true
+    for tick in {1..40}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+    kill -TERM -- -"$pid" 2>/dev/null || true
+    wait "$pid" || true
+}
+trap stop_world EXIT
+python3 -u "$here/bridge.py" "$@" | tee "$1.txt"
+python3 "$here/score.py" "$1.npz" | tee "$1.json"

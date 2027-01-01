@@ -26,7 +26,12 @@ def start(context):
         raise RuntimeError(f"找不到已保存的地图 {target}")
     if drive and (mode != "nav" or frontend == "external_frames"):
         raise RuntimeError("drive requires navigation with the live Point-LIO frontend")
+    speed = float(arg("trial_speed"))
+    if not 0 <= speed <= 3 or (speed and mode != "nav"):
+        raise RuntimeError("invalid formation mode or speed")
     common = dict(
+        trial_braking=float(arg("trial_braking")),
+        trial_speed=speed,
         session=uuid.uuid4().hex,
         mode=mode,
         drive=drive,
@@ -58,14 +63,16 @@ def start(context):
             "livox_ros_driver2",
             [
                 yaml,
-                {"user_config_path": str(config / "mid360_user_config.json"), "use_sim_time": False},
+                {
+                    "user_config_path": str(config / "mid360_user_config.json"),
+                    "use_sim_time": False,
+                },
             ],
         )
     if frontend != "external_frames":
-        # Retain more returns during manual mapping for floor coverage.
-        # Navigation keeps the lower-cost original stride.
+        # Mapping and the slalom visibility check need denser low returns.
         overrides = {"use_sim_time": False}
-        if mode == "map":
+        if mode == "map" or speed:
             overrides["point_filter_num"] = 2
         add("point_lio", "pointlio_mapping", "point_lio", [yaml, overrides])
     if drive:
@@ -87,6 +94,7 @@ def start(context):
             additional_env={
                 "SENTRY_MODE": mode,
                 "SENTRY_SESSION": common["session"],
+                "SENTRY_TRIAL": str(speed) if speed else "",
                 "SENTRY_DRIVE": "1" if drive else "0",
                 "QT_QPA_PLATFORM": "xcb",
             },
@@ -109,6 +117,8 @@ def generate_launch_description():
                 default_value="internal",
                 choices=["internal", "external_driver", "external_frames"],
             ),
+            DeclareLaunchArgument("trial_braking", default_value="0.0"),
+            DeclareLaunchArgument("trial_speed", default_value="0.0"),
             DeclareLaunchArgument("drive", default_value="false", choices=["true", "false"]),
             DeclareLaunchArgument("lite", default_value="false", choices=["true", "false"]),
             DeclareLaunchArgument("cuda", default_value="true", choices=["true", "false"]),

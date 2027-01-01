@@ -13,7 +13,7 @@ from real_nav.localization import Registration
 from real_nav.maps import Survey, load
 from real_nav.model import wrap
 from real_nav.motion import Controller
-from room import V, BOXES
+from room import V, BOXES, DRIVER_R
 from raw_frontend import exercise
 from livox_ros_driver2.msg import CustomMsg, CustomPoint
 
@@ -66,13 +66,12 @@ class Lidar:
         # Every ray uses its own acquisition time and the rotating IMU lever arm.
         bx, by, a = self.pose(t - 0.1 + self.offset, 0, self.nav)
         c, s = np.cos(a), np.sin(a)
-        tx, ty, tz = np.array(V.imu_xyz) + [-0.011, -0.04223, 0.02656]
+        tx, ty, tz = np.array(V.imu_xyz) + V.calibration["lidar_to_imu_T"]
         x, y, z = bx + tx * c - ty * s, by + tx * s + ty * c, V.base_height + tz
         az = rng.uniform(-np.pi, np.pi, n)
         el = rng.uniform(-0.125, 0.9, n)
         rx, ry, dz = np.cos(az) * np.cos(el), np.sin(az) * np.cos(el), np.sin(el)
-        # Apply the old driver R_x(+30 deg) in the logical IMU frame.
-        ry, dz = 0.8660254 * ry - 0.5 * dz, 0.8660254 * dz + 0.5 * ry
+        rx, ry, dz = DRIVER_R @ np.array([rx, ry, dz])
         dx, dy = c * rx - s * ry, s * rx + c * ry
         d = np.where(dz < 0.0, -z / dz, 100.0)
         boxes = BOXES

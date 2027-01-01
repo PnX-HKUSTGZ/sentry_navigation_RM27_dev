@@ -73,10 +73,19 @@ FLOW = [
 ]
 
 
+# A separate position-only benchmark, with a full stop at every waypoint.
+FLAT_STOPS = [
+    ["start", -11.7, 3.1], ["west_lane", -9.5, 3.0],
+    ["south_lane", -9.5, -.6], ["east_lane", -6.1, -.6],
+    ["north_lane", -6.1, 3.1], ["finish", -11.7, 3.1],
+]
+
+
 class Loop:
     """Constant-memory goal scheduler for the interactive demo."""
 
-    def __init__(self, route, gates):
+    def __init__(self, route, gates, *, flat_stops=False):
+        self.flat_stops = flat_stops
         self.route = repeat_laps(route, 1)
         self.gates = gates
         self.index = 0
@@ -87,6 +96,14 @@ class Loop:
 
     def observe(self, state):
         gate = state["gate"]
+        if state.get("fixed_fold"):
+            if self.pending and state["phase"] == "PLAN" and state.get("why") == "FOLDED_EXIT":
+                if self.pending[2] and state.get("locked") and state.get("trusted"):
+                    self.visited.add(self.pending[0])
+                self.pending = None
+            if not state.get("locked") or not state.get("trusted"):
+                self.pending = None
+                return
         if gate not in REQUIRED:
             return
         if state["phase"] == "CROSS" and state.get("locked") and "gate_along" in state:
@@ -101,6 +118,8 @@ class Loop:
             self.pending = None
 
     def passing(self, state):
+        if self.flat_stops:
+            return False
         if self.due is not None or state["phase"] != "DRIVE" or state["gate"] != -1:
             return False
         if not state["trusted"] or state["left"] > 2.05:
@@ -117,7 +136,7 @@ class Loop:
     def arrived(self, t):
         self.index += 1
         if self.index == len(self.route):
-            missing = REQUIRED - self.visited
+            missing = set() if self.flat_stops else REQUIRED - self.visited
             if missing:
                 return sorted(missing)
             self.lap += 1

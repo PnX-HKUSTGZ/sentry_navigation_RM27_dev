@@ -13,3 +13,4 @@ __pycache__/
 *.npz
 # C++ bindings, not a crash dump
 !/src/sentry_real/core/
+/shared/

@@ -129,6 +129,26 @@ int main(int argc, char** argv) {
         }
         return;
       }
+      if (qEnvironmentVariableIsSet("SENTRY_TEST_SLALOM")) {
+        const QPointF marks[] = {{-3,-2},{3,-1.5},{-3,-.5},{3,.5},{-3,1.5},{3,2}};
+        if (phase == 0 && tick > 18 && press("lock")) phase = 1;
+        else if (phase == 1 && (!qEnvironmentVariable("SENTRY_TRIAL").isEmpty() || press("slalom"))) phase = 2;
+        else if (phase == 2 && press("pick")) phase = 3;
+        else if (phase >= 3 && phase <= 8) {
+          const auto p = marks[phase++ - 3];
+          mapClick(p.x(), p.y());
+        } else if (phase == 9 && press("undo")) phase = 10;
+        else if (phase == 10 && press("pick")) phase = 11;
+        else if (phase == 11) { mapClick(3,2); phase = 12; }
+        else if (phase == 12 && press("go")) phase = 13;
+        else if (phase >= 13 && status.contains("路线预览") && ++phase > 24) result = 0;
+        if (!result || tick > 150) {
+          capture();
+          timer.stop();
+          app.quit();
+        }
+        return;
+      }
       if (tick == 13) press("oblique");
       if (tick == 16) press("nearby");
       if (tick == 18) press("fit");

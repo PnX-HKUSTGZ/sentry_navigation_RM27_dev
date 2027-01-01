@@ -20,7 +20,7 @@ from real_nav.maps import Grid, digest
 from real_nav.model import Frame, rz, wrap
 from real_nav.volume import surfaces
 from real_nav.localization import Registration
-from room import V, ROOT
+from room import V, ROOT, DRIVER_R
 
 
 def read_points(pcd):
@@ -50,14 +50,15 @@ def local_scan(points, xy, a, theta, seq, rng, obscured):
     mount = np.asarray(V.imu_xyz)
     origin = c + rz(a) @ mount
     imu = c + rz(a + theta) @ mount
-    delta = points - imu
+    lever = np.asarray(V.calibration["lidar_to_imu_T"])
+    delta = points - (imu + rz(a + theta) @ lever)
     d2 = (delta * delta).sum(axis=1)
     keep = (d2 > 0.60**2) & (d2 < 17.0**2)
     if obscured:
         keep &= d2 < 6.0**2
     pts = delta[keep] @ rz(a + theta)
     # Vertical field of view relative to the tilted sensor, in driver coordinates.
-    optical = pts @ np.array([[1.0, 0.0, 0.0], [0.0, 0.8660254, -0.5], [0.0, 0.5, 0.8660254]])
+    optical = pts @ DRIVER_R
     az = np.arctan2(optical[:, 1], optical[:, 0])
     el = np.arctan2(optical[:, 2], np.hypot(optical[:, 0], optical[:, 1]))
     use = (el > -0.125) & (el < 0.90)
@@ -67,7 +68,7 @@ def local_scan(points, xy, a, theta, seq, rng, obscured):
     sectors = np.floor(az[use] / 0.016 + rng.random()) * 256 + np.floor(el[use] / 0.016 + rng.random())
     order = np.argsort(d2[keep][use])
     _, i = np.unique(sectors[order], return_index=True)
-    xyz = pts[use][order[i]]
+    xyz = pts[use][order[i]] + lever
     if len(xyz) > 2300:
         xyz = xyz[rng.choice(len(xyz), 2300, replace=False)]
     xyz += rng.normal(0, 0.006, xyz.shape)

@@ -14,7 +14,7 @@ foreach(pkg IN LISTS ros_dependencies)
   find_package(${pkg} REQUIRED)
 endforeach()
 
-add_library(navigation_core STATIC src/world.cpp src/correlation.cpp src/localizer.cpp src/estimator.cpp src/deskew.cpp src/body_echo.cpp src/scan_pair.cpp src/planner.cpp src/upright.cpp src/perception.cpp src/navigator.cpp src/crossing_queue.cpp src/parking_strip.cpp src/face_motion.cpp src/survey.cpp src/online_map.cpp)
+add_library(navigation_core STATIC src/world.cpp src/correlation.cpp src/localizer.cpp src/estimator.cpp src/deskew.cpp src/body_echo.cpp src/scan_pair.cpp src/planner.cpp src/upright.cpp src/perception.cpp src/navigator.cpp src/fixed_drive.cpp src/crossing_queue.cpp src/parking_strip.cpp src/face_motion.cpp src/survey.cpp src/online_map.cpp)
 target_include_directories(navigation_core PUBLIC include)
 target_link_libraries(navigation_core PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json ${OpenCV_LIBS} ${CMAKE_DL_LIBS} PRIVATE nanoflann::nanoflann)
 if(OpenMP_CXX_FOUND)

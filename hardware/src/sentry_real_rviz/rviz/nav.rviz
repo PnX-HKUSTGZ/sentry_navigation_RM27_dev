@@ -195,7 +195,7 @@ Visualization Manager:
     Value: true
     Namespaces: {}
     Topic:
-      Depth: 1
+      Depth: 32
       Durability Policy: Volatile
       History Policy: Keep Last
       Reliability Policy: Reliable

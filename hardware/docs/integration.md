@@ -2,6 +2,8 @@
 
 ## 与原车对接
 
+[固定倒头的坐标关系和电控检查](field-audit.md) · 驱动关闭时执行 `./real check --cmd-vel` 查询接收端。
+
 默认环境与旧车日志一致，使用 ROS 2 Jazzy。系统由 Livox 驱动、Point-LIO、`real_station` 和 RViz2 组成。仅显式实车导航再启动独立的 `real_guard`。新工作区不启动旧版 Nav2、速度平滑器、fake_vel_transform、虚拟关节发布器、其他导航控制器或自定义串口桥。
 
 | 方向 | 话题与类型 | 契约 |
@@ -19,10 +21,10 @@
 
 ## 外参和坐标系
 
-- [驱动 JSON](../src/sentry_real/config/mid360_user_config.json) 来自旧车实车配置。驱动补偿 roll +30°，同一套旋转用于点云与 IMU。不能在静态 TF 再叠加一次。
-- [前端配置](../src/sentry_real/config/frontend.yaml) 使用 12 月 26 日旧车 `navigation-st_jkzir` 记录的联合初始化、噪声和自适应参数。固定外参方向是 IMU ← LiDAR，旋转为单位阵，平移为 [−0.011, −0.04223, 0.02656] m。IMU 接收队列设为 80，以容纳多帧初始化计算时到达的 IMU。相邻 IMU 时间间隔上限仍为 30 ms。手控建图将 point_filter_num 从 8 覆盖为 2，正式定位沿用 8。
+- [驱动 JSON](../src/sentry_real/config/mid360_user_config.json) 来自测评车安装目录。驱动按 Rz(−90°) Ry(30°) Rx(0°) 旋转，同一套旋转用于点云与 IMU。不能在静态 TF 再叠加一次。
+- [前端配置](../src/sentry_real/config/frontend.yaml) 使用 12 月 26 日旧车 `navigation-st_jkzir` 记录的联合初始化、噪声和自适应参数。固定外参方向是 IMU ← LiDAR，旋转为单位阵，平移为 [−0.02329, −0.01253, 0.04371] m。IMU 接收队列设为 80，以容纳多帧初始化计算时到达的 IMU。相邻 IMU 时间间隔上限仍为 30 ms。手控建图及完整形态测评将 point_filter_num 从 8 覆盖为 2，普通定位沿用 8。
 - [车体配置](../src/sentry_real/config/vehicle.yaml) 使用原 URDF 里的逻辑安装位置。IMU 相对云台偏航中心为 [0, −0.126, 0.130] m，中心离地 0.080 m。部署前要与现车核对。CAD 给出的平面外包正方形边长约 0.624 m，直立高度约 0.382 m。算法外接圆半径 0.3791 m，地图额外预留静态余量 0.06 m。压缩的 STL 只用来显示。
-- TF 为 `map → camera_init → base_link → gimbal_yaw → imu_link`。建图时沿用本次 Point-LIO 原点和相对朝向，按起始地面校正高度。导航时从雷达扫描恢复 map 到 camera_init 的变换。没有真值话题、Gazebo 依赖或人工位姿种子。
+- TF 为 `map → camera_init → base_link → gimbal_yaw → imu_link`，同级的 `left_mid360` 沿用旧车逻辑帧。建图时沿用本次 Point-LIO 原点和相对朝向，按起始地面校正高度。导航时从雷达扫描恢复 map 到 camera_init 的变换。没有真值话题、Gazebo 依赖或人工位姿种子。
 - 云台相对底盘角度固定为零时使用 locked。若手控期间云台能单独转动且需要正确显示底盘朝向，切换为 encoder，并从启动开始提供测量值。该模式可对环绕 ±π 的关节角做时间插值，跨度上限 80 ms，单侧历史样本最多沿用 25 ms。不要用 joint_state_publisher 的默认零值替代编码器。
 - 设电控参考方向的全局偏航角为 θ。车控输出为 `vx = cos(θ)·Vx + sin(θ)·Vy` 和 `vy = −sin(θ)·Vx + cos(θ)·Vy`。与旧 fake_vel_transform 的平移变换相同。导航只做平移投影，不主动纠偏旋转。硬件须自行保持姿态。
 
@@ -61,7 +63,7 @@
 
 ## 源码来源
 
-- V313 内核通过 [CMake](../src/sentry_real/CMakeLists.txt) 直接从仓库的 `src/sentry_navigation` 构建，独立包使用 `shared/sentry_navigation`。实车使用车载配置的安装参数，避免重复横滚补偿。对 `real` 地图，利用分散的三维地标区分矩形场地的镜像候选，并检查移除单个 30° 观测扇区后的横向约束。仿真沿用原有的地图对称性判定。
+- V313 内核通过 [CMake](../src/sentry_real/CMakeLists.txt) 直接从仓库的 `src/sentry_navigation` 构建，独立包使用 `shared/sentry_navigation`。实车使用车载配置的安装参数，避免重复安装角补偿。对 `real` 地图，利用分散的三维地标区分矩形场地的镜像候选，并检查移除单个 30° 观测扇区后的横向约束。仿真沿用原有的地图对称性判定。
 - 旧车工程 sentry_replace_gicp_relocalization 的提交 `f7d555492f8ce8ae5d7963ad03563ee085dde8f4` 提供 Point-LIO、原子帧消息、实车参数、导航显示布局与模型。局部修正了固定外参分支在转换到 IMU 系前缓存点坐标的问题，并调整消息队列、去除未用点云分配、按订阅需求发布。保留[上游许可](LICENSE-pnx-Apache-2.0.txt)、Point-LIO、IKFoM 和 ZLIO 自有许可。六份显示网格源文件的元数据见 [mesh-origin](mesh-origin/)，用 [reduce_visual.py](../tools/reduce_visual.py) 简化。模型来源及其使用范围仍按原工程和原始 CAD 约定处理。
 - 原 sentry_navgation_RM27 内的 Livox 驱动版本为 `524e14a1ec714e427bde729a8f869bb7acd8507d`。保留 SDK 与 [驱动许可文件](../src/livox_ros_driver2/LICENSE.txt)，改为在本工作区安装对应平台 SDK，并在无人订阅时跳过备用 PointCloud2 转换。
 - 新增的团队代码未单独指定对外开源许可。第三方部分沿用各自的许可和署名。

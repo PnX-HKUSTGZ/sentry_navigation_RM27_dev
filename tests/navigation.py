@@ -19,6 +19,7 @@ from adapt import wall_gradients
 from adapt import fit_passages, multiview, passage_edges, passage_views, free_obstacles
 from adapt import boundary_rays, bounded_interior, new_structures, ground_updates, visible_exterior
 from background import low_foreground
+from route_audit import summarize as summarize_route, travel
 from junction_audit import analyze as audit_junction, approach_metrics
 from observations import observations
 from registration import linearize, symmetry, wall_directions, yaw_error
@@ -1255,6 +1256,32 @@ class ColdStart(unittest.TestCase):
             path.write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "Survey digest"):
                 validated_source(trial, trial)
+
+
+class RouteAuditTest(unittest.TestCase):
+    def test_return_requires_real_travel_and_counts_disjoint_loops(self):
+        self.assertEqual(travel(np.array([[0, 0], [1, 0], [0, 0]]))['returns'], 0)
+        r = travel(np.array([[0, 0], [4, 0], [0, 0], [0, 6], [5, 6], [0, 6]]))
+        self.assertEqual(r['returns'], 2)
+        self.assertAlmostEqual(r['m'], 24.)
+        self.assertLessEqual(r['retraced_m'], r['m'])
+
+    def test_retry_starts_a_new_task_and_cross_resets_selection(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            (folder/'run.log').write_text(
+                'SHUTTLES READY 0\nLAP 1  west\nCLEAR 4 t=2\nCLEAR 4 t=4\n'
+                'FAILED TASK_TIMEOUT\nRETRY 1 8 75 FAILED TASK_TIMEOUT\n'
+                'LAP 1  west\nCLEAR 4 t=77\nPASS t=80 speed=2 left=1.5\n')
+            (folder/'trace.csv').write_text(
+                't,x,y,yaw,fix,phase,gate\n0,0,0,0,1,DRIVE,-1\n1,1,0,0,1,DRIVE,4\n'
+                '2,2,0,0,1,CROSS,4\n3,3,0,0,1,DRIVE,-1\n75,0,0,0,1,DRIVE,4\n'
+                '80,5,0,0,1,DRIVE,-1\n')
+            r = summarize_route(folder)
+        self.assertEqual(r['timeouts'], 1)
+        self.assertEqual(r['switches'], 1)
+        self.assertEqual(r['repeats'], 1)
+        self.assertEqual([t['seconds'] for t in r['tasks']], [75., 5.])
 
 
 class EvaluationChecks(unittest.TestCase):

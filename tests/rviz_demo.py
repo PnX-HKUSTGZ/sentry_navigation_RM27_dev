@@ -20,6 +20,107 @@ import fleet
 import fleet_score
 
 
+class ScriptedTraffic(unittest.TestCase):
+    def test_traffic_course_keeps_standard_goals_and_frozen_physics(self):
+        from scripted_traffic import course, vehicle_sdf
+        from actors import vehicle
+        import xml.etree.ElementTree as ET
+        original = [list(p) for p in circuit.FLOW]
+        route = course(circuit.FLOW)
+        self.assertEqual(circuit.FLOW, original)
+        self.assertEqual(route[:3] + route[5:], original)
+        self.assertEqual(route[0][1:], route[-1][1:])
+        stock = ET.fromstring(vehicle(1., 2., "/example"))
+        shown = ET.fromstring(vehicle_sdf((1., 2.), "/example"))
+        for name in ("collision", "inertial", "joint", "plugin"):
+            self.assertEqual([ET.tostring(e) for e in stock.iter(name)],
+                             [ET.tostring(e) for e in shown.iter(name)])
+
+    def test_grouped_readers_only_change_odometry_scheduling(self):
+        import xml.etree.ElementTree as ET
+        from scripted_traffic import vehicle_sdf, MEDIUM, HIGHLAND, SWEEPS
+        dispatchers = 0
+        for index, lane in enumerate(MEDIUM):
+            args = (lane[0], f"/shuttle_{index+1:02d}", .30 if lane in HIGHLAND else 0., lane in SWEEPS)
+            stock = ET.fromstring(vehicle_sdf(*args)).find("model")
+            fast = ET.fromstring(vehicle_sdf(*args, ("wrapper.so", "original.so"), index == 0)).find("model")
+            for entry in fast.findall("plugin[@name='rm27_demo::Dispatcher']"):
+                self.assertEqual(index, 0)
+                dispatchers += 1
+                fast.remove(entry)
+            reader = fast.find("plugin[@name='rm27_demo::Reader']")
+            self.assertEqual(reader.findtext("observer_library"), "original.so")
+            reader.remove(reader.find("observer_library"))
+            reader.attrib = stock.find("plugin[@name='rm_27_stimulation::GroundTruthOdometrySystem']").attrib
+            self.assertEqual(ET.tostring(fast), ET.tostring(stock))
+        self.assertEqual(dispatchers, 1)
+
+    def test_no_display_still_dispatches(self):
+        bridge = Mock(display=None, patrols=[], was_ready=True)
+        bridge.get_clock().now().nanoseconds = 40000000
+        with patch.object(demo.telemetry, "dashboard") as dashboard:
+            demo.Console.draw(bridge)
+            dashboard.assert_not_called()
+            bridge.dispatch.assert_called_once()
+
+    def test_medium_keeps_both_flanks_highland_and_blockers(self):
+        from scripted_traffic import MEDIUM, HIGHLAND, SWEEPS
+        self.assertEqual(len(MEDIUM), 14)
+        self.assertEqual(sum(lane in HIGHLAND for lane in MEDIUM), 4)
+        self.assertEqual(MEDIUM[-2:], SWEEPS)
+        flat = [lane for lane in MEDIUM if lane not in HIGHLAND + SWEEPS]
+        self.assertEqual(sum(a[0] < 0 for a, _, _ in flat), 4)
+        self.assertEqual(sum(a[0] > 0 for a, _, _ in flat), 4)
+
+    def test_highland_and_gate_occupancy(self):
+        from scripted_traffic import HIGHLAND, BLOCKERS, SWEEPS, DENSE, blocker_speed, vehicle_sdf
+        import xml.etree.ElementTree as ET
+        self.assertEqual(len(DENSE), 24)
+        self.assertEqual(len(HIGHLAND), 8)
+        pose = ET.fromstring(vehicle_sdf(HIGHLAND[0][0], "/high", .3)).findtext("model/pose")
+        self.assertAlmostEqual(float(pose.split()[2]), .46)
+        for lane in BLOCKERS + SWEEPS:
+            t = np.linspace(0., lane[2], int(lane[2]*100)+1)
+            v = np.array([blocker_speed(lane,x) for x in t])
+            np.testing.assert_allclose(np.trapz(v[:301], t[:301], axis=0),
+                                       np.subtract(lane[1], lane[0]), atol=.001)
+            self.assertEqual(blocker_speed(lane, 4.), (0.,0.))
+            self.assertEqual(blocker_speed(lane, 6.) == (0.,0.), lane in BLOCKERS)
+            np.testing.assert_allclose(np.trapz(v, t, axis=0), 0., atol=.001)
+
+    def test_fixed_lanes_and_speed(self):
+        from scripted_traffic import LANES, DENSE, speed
+        self.assertEqual(len(LANES), 10)
+        for i, lane in enumerate(DENSE):
+            a, b, period = lane
+            self.assertLess(math.hypot(*speed(lane, period/4)), .9)
+            times = np.linspace(0, period, 501)
+            v = np.array([speed(lane, t) for t in times])
+            np.testing.assert_allclose(np.trapz(v[:251], times[:251], axis=0),
+                                       np.subtract(b, a), atol=.001)
+            np.testing.assert_allclose(np.trapz(v, times, axis=0), 0., atol=1e-6)
+            # Check all combinations of positions, including arbitrary phase shifts.
+            for c, d, _ in DENSE[:i]:
+                dist = np.linspace(a, b, 101)[:, None] - np.linspace(c, d, 101)
+                self.assertGreater(np.linalg.norm(dist, axis=2).min(), .85)
+
+    def test_shuttle_scoring_counts_body_overlap_without_peer_navigation(self):
+        import json
+        from scripted_traffic import LANES
+        rows = []
+        for t in [0., .02, .04]:
+            rows.extend([[0,t,0.,0.,0.], [0,t,True,"DRIVE",None,[],"DRIVE"]])
+            rows.extend([i,t,float((i-1)*4),0.,0.] for i in range(1,len(LANES)+1))
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder)/"samples.jsonl"
+            log.write_text("\n".join(json.dumps(r) for r in rows))
+            poly = np.array([[-.3,-.3],[.3,-.3],[.3,.3],[-.3,.3]])
+            report = fleet_score.score(log, poly, shuttles=True)
+            self.assertEqual(len(report["pairs"]), 55)
+            self.assertGreater(report["pairs"][0]["overlap_samples"], 0)
+            self.assertEqual(report["pairs"][1]["overlap_samples"], 0)
+
+
 class GateCircuit(unittest.TestCase):
     route = demo.run.COURSES["six_gate"]
 
@@ -56,6 +157,27 @@ class GateCircuit(unittest.TestCase):
         self.assertEqual(loop.lap,2)
         self.assertEqual(loop.next_goal(len(self.route)),self.route[1])
         self.assertFalse(loop.visited)
+
+    def test_flat_loop_has_no_flying_handoff_or_gate_credit(self):
+        loop = circuit.Loop(circuit.FLAT_STOPS, [], flat_stops=True)
+        for i, goal in enumerate(circuit.FLAT_STOPS):
+            self.assertEqual(loop.next_goal(i), goal)
+            self.assertFalse(loop.passing(dict(gate=-1, phase="DRIVE", trusted=True,
+                                               left=0., pose=goal[1:])))
+            self.assertEqual(loop.arrived(i), [])
+        self.assertFalse(loop.visited)
+        self.assertEqual(loop.lap, 2)
+
+    def test_folded_exit_requires_trusted_locked_crossing(self):
+        for fault in ({}, dict(locked=False), dict(trusted=False)):
+            loop = circuit.Loop(self.route, [dict(length=.4)]*6)
+            state = dict(fixed_fold=True, gate=2, phase="CROSS", trusted=True, locked=True)
+            loop.observe(dict(state, gate_along=-.8))
+            loop.observe(dict(state, gate_along=0., **fault))
+            loop.observe(dict(state, gate_along=.8))
+            self.assertFalse(loop.visited)
+            loop.observe(dict(state, gate=-1, phase="PLAN", why="FOLDED_EXIT"))
+            self.assertEqual(loop.visited, set() if fault else {2})
 
     def test_rolling_handoff_only_on_final_open_approach(self):
         loop = circuit.Loop(circuit.FLOW,[dict(length=.4)]*6)
@@ -174,6 +296,23 @@ class RVizDemo(unittest.TestCase):
         self.assertEqual(grid.info.origin.position.x, -2)
         self.assertEqual(grid.info.origin.position.y, -1)
         self.assertEqual(list(grid.data), [0, 45, 60, 100])
+
+    def test_dashboard_expires_commands_and_tracks(self):
+        from visualization_msgs.msg import Marker
+        markers = {}
+        def add(idx, kind, color):
+            markers[idx] = Marker(id=idx, type=kind)
+            return markers[idx]
+        sample = dict(t=4., loc="TRACKING", velocity=[3.,4.,0.], pose=[0.,0.,0.,0.],
+                      cmd=[1.,2.,0.], tracks=[[1,2.,3.,1.,0.,.3,4.,5]])
+        demo.telemetry.dashboard(add, sample, True, [], 4.1)
+        self.assertEqual(markers[45].text, "5.00 m/s")
+        self.assertEqual(markers[63].points[-1].y, 1.)
+        self.assertEqual(markers[62].points[-1].x, 2.5)
+        demo.telemetry.dashboard(add, sample, False, [], 5.)
+        self.assertEqual(markers[45].text, "-- m/s")
+        self.assertEqual(markers[63].action, Marker.DELETE)
+        self.assertEqual(markers[62].action, Marker.DELETE)
 
     def test_clicked_point_uses_estimated_heading_and_ignores_surface_height(self):
         msg = PointStamped()

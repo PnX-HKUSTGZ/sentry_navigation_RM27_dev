@@ -15,7 +15,7 @@ from std_msgs.msg import String
 from real_nav.guard import Output
 from real_nav.protocol import ACTION, read, valid_token
 from rm27_localization_interfaces.msg import FrontendFrame
-from room import ROOT, V, frame, make_map
+from room import ROOT, V, frame, make_map, slalom_map, SLALOM_BOXES
 from ros_frames import message, stationary_imu
 from real_nav.station import Station
 
@@ -27,8 +27,10 @@ def run(mode, out, folder):
     )
     session = uuid.uuid4().hex
     sink = "/ci/unused_" + session
+    formation = mode == "formation"
+    slalom = formation or mode == "slalom"
     drive = mode == "sink"
-    if drive:
+    if drive or slalom:
         mode = "nav"
     if mode not in ("nav", "map"):
         raise ValueError(mode)
@@ -45,6 +47,8 @@ def run(mode, out, folder):
             "directory:=" + str(folder),
             "-p",
             "cuda:=false",
+            "-p", "trial_speed:=" + ("2.4" if formation else "0.0"),
+            "-p", "trial_braking:=4.0",
             "-p",
             "drive:=" + str(drive).lower(),
             "-r",
@@ -83,9 +87,11 @@ def run(mode, out, folder):
             os.environ,
             SENTRY_DRIVE="1" if drive else "0",
             SENTRY_TEST_SINK=sink,
+            SENTRY_TRIAL="2.4" if formation else "",
             SENTRY_SESSION=session,
             SENTRY_MODE=mode,
             QT_QPA_PLATFORM="xcb",
+            **({"SENTRY_TEST_SLALOM": "1"} if slalom else {}),
         ),
     )
     start = time.monotonic()
@@ -103,6 +109,8 @@ def run(mode, out, folder):
                 angle = 1.32 if mode == "nav" else i * 0.18
                 x = -1.95 if mode == "nav" else -1.95 + 0.084 * min(i, 19)
                 f = frame(i + 666, x, -0.45, angle, (0.4, -0.8, 1.83))
+                if slalom:
+                    f = frame(i + 666, -3., -2., np.pi if formation else angle, (.4, -.8, 1.83), boxes=SLALOM_BOXES)
                 if mode == "nav":
                     # Restrict this panoramic fixture to the same tilted vertical
                     # field as the rolling-scan test. Exercise the red arc overlay.
@@ -119,6 +127,8 @@ def run(mode, out, folder):
                 pub.publish(m)
             executor.spin_once(timeout_sec=0.01)
             if station.preview:
+                if slalom:
+                    assert len(station.preview[1]) > 700 and not station.drive
                 previewed = True
                 assert not station.ctrl.token and not outputs
                 if guard:
@@ -166,4 +176,6 @@ if __name__ == "__main__":
             dest = Path(d) / mode
             if mode in ("nav", "sink"):
                 make_map(dest)
+            elif mode in ("slalom","formation"):
+                slalom_map(dest)
             run(mode, ROOT / (".work/rviz-" + mode + ".png"), dest)
