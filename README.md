@@ -1,3 +1,9 @@
+# 完整形态测评特调版 · V313
+
+**[从安装到实跑的完整指南](hardware/docs/formation.md)** · [外参核对](hardware/docs/field-audit.md) · [手控建图](hardware/SLAM.md)
+
+车载部署进入 `hardware/`。本分支使用 MID360 和 Point-LIO 配套外参，固定倒头、水平起步，只发 XY 平移。加 `--formation` 启用四标专用规划和跟踪，默认仅预览。下方通用仿真流程可跳过。
+
 ## 1. Overview
 
 **完整形态测评**　[固定倾角与高速跟踪](hardware/docs/formation.md) ·　[RViz 六点选取、路线预览和计时](hardware/docs/slalom.md)

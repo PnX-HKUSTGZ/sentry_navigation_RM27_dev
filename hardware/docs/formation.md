@@ -1,22 +1,127 @@
-# 完整形态测评 · 固定倾角四标绕行
+# 完整形态测评实车指南 · V313 四标绕行
 
-面向封闭、平整、事先清空的测评场地。沿用实车的标定、建图格式、Point-LIO、全局定位、RViz 和速度出口。普通导航和普通四标模式保留原有的 0.25 m/s 默认限速。新模式单独开启，仍需电控自行保持车身和大 Yaw 朝向、机构倒下。程序仅输出 XY。
+本分支 `formation-v313` 用于封闭、平整、已清场的四标测评。车辆保持倒头，水平起步，底盘和大 Yaw 保持相对零位。导航只发 XY 平移，电控负责保持朝向、机构锁定和失联停车。**先建图和预览，完成低速验收后再提速。** 仿真记录见文末，尚未完成实车高速验收。
 
-## 摆车与预览
+| 目标 | 使用入口 | 速度输出 |
+|---|---|---|
+| 手控建图 | `./slam map exam_01 --lite --keep` | 无 |
+| 预览特调路线 | `./real nav exam_01 --lite --formation=0.25` | 无 |
+| 低速实车联调 | 同上加 `--drive`，重新定位、锁向、选点并发送 | 仅 XY |
+| 提高测评限速 | 同时设置 `--formation` 和实测的 `--trial-braking` | 仍须显式加 `--drive` |
 
-以规则图向右为 0°，向上为 90°，起点左下、终点右上。车身水平，车头沿场地横线或纵线，四个方向均可参与预检。按本工作区 30° 倾角、IMU 在大 Yaw 负 Y 一侧的配置，优先 **车头朝左 180°，起步向右平移**。雷达向下看的一侧朝终点所在的那排。若建图坐标系旋转，以场地两列标志物为准。模拟车载参数与原版 Gazebo 模型的安装侧不同，应核实实际坐标、外参和回波。
+不加 `--formation` 进入普通导航，普通四标模式默认限速 0.25 m/s。下文用 `exam_01` 作为地图名，换场后统一替换。
 
-1. 按 [实车工作区说明](../README.md) 安装建图，覆盖两端外弧与横向加减速区。将车放在起点中心 15 cm 内，停稳，待全场重定位成功并检查墙面及标志物对齐。
-2. 启动预览。下例使用仿真参数，仅用于查看路线。将 practice_01 换成实际地图名。
+## 1　安装与编译
+
+准备 Ubuntu 24.04、ROS 2 Jazzy Desktop、系统 Python 3.12 和有 OpenGL 的图形桌面。以下步骤以 x86_64 为准。车载机无需安装 Gazebo。打开新终端，确保没有加载旧车工作区。私有仓库需要 GitHub 读取权限。
 
 ```bash
-./real nav practice_01 --lite --formation=3.0 --trial-braking=4.0
+sudo apt-get update
+sudo apt-get install -y git
+git clone --single-branch --branch formation-v313 https://github.com/PnX-HKUSTGZ/sentry_navigation_RM27_dev.git ~/rm27-formation
+cd ~/rm27-formation/hardware
+./tools/pinned_core.sh
 ```
 
-3. 在面板锁向，输入四个标志物中最大的外接半径，方形取对角线一半。按 G 连点起点、四个标志物中心和终点。点击预览，核对外弧、边界及盲区。朝向超出场地轴线 ±2° 或必经方向没看清时，先取消并手动重新摆正，再锁向预览。提示的 90° 或 180° 只依据当前位置的回波估算。程序不发转向指令。
-4. 实车调试前核对 [底盘接口与外参](field-audit.md)，确认遥控接管、急停、速度坐标、制动和通信超时。先在隔离场地低速调试。只有显式附加 `--drive`、重新锁向并点击发送目标才会授权运动。按 Esc 停止。实车限速和可保证的制动减速度必须据实设置，不能直接套用仿真参数。未填制动参数时使用 vehicle.yaml 的 braking，较高速度会被拒绝。速度上限 3 m/s，制动参数上限 4 m/s²。确认停稳后面板显示接单对应定位帧到完成确认的时间。
+保留完整分支历史，脚本会从 V313 发布提交提取并校验实车内核。使用[离线源码包](../README.md)时，解压后进入含 `real` 和 `slam` 的目录，跳过克隆和内核提取。下文命令均在该目录执行。
+
+```bash
+source /opt/ros/jazzy/setup.bash
+sudo apt-get install -y python3-colcon-common-extensions python3-rosdep \
+  python3-dev python3-psutil python3-pytest fonts-noto-cjk iproute2 \
+  build-essential cmake libeigen3-dev nlohmann-json3-dev libnanoflann-dev pybind11-dev
+test -e /etc/ros/rosdep/sources.list.d/20-default.list || sudo rosdep init
+rosdep update
+rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
+JOBS=2 ./slam build --cpu
+./slam check
+./real test tests/test_formation.py tests/test_fold_mount.py
+```
+
+检查输出应包含 **V313 共享内核**、驱动 RPY 和 IMU ← LiDAR 平移。内存不足用 `JOBS=1`。需要尝试 GPU 搜索时移除构建选项 `--cpu`。更新代码后重新执行内核检查和构建。入口脚本会加载本工作区，不用再加载原车导航的 setup.bash。
+
+## 2　配网、核对外参与电控
+
+| 配置文件 | 本车设置 | 现场核对 |
+|---|---|---|
+| [mid360_user_config.json](../src/sentry_real/config/mid360_user_config.json) | 网卡 192.168.1.50，雷达 192.168.1.139，RPY 为 0°、30°、−90°，平移全零 | 用 `ip -br addr` 查看有线网卡。改接收地址时同步修改 host_net_info 内 cmd、push、point、imu 四项 IP |
+| [frontend.yaml](../src/sentry_real/config/frontend.yaml) | Point-LIO 的 IMU ← LiDAR 平移为 [−0.02329, −0.01253, 0.04371] m，旋转为单位阵 | 驱动已旋转点云与 IMU，不再给 TF 叠加安装角 |
+| [vehicle.yaml](../src/sentry_real/config/vehicle.yaml) | IMU 相对大 Yaw 为 [0, −0.126, 0.130] m，yaw_mount 为 locked | 位移沿用原 URDF，需核对实物。大 Yaw 独立转动时先接入真实[编码器反馈](integration.md) |
+
+关闭旧导航、旧 Point-LIO 和重复的 TF 发布器。默认由脚本启动驱动。若已单独运行相同标定的 Livox 驱动，所有建图、预览和实跑命令均加 `--external-driver`。保持 ROS_DOMAIN_ID 与车端接收程序一致。
+
+```bash
+./real check --field
+./real check --cmd-vel
+```
+
+第一条检查本地网卡、桌面和依赖。第二条在底盘接收程序运行、自动驱动关闭时只读检查 ROS 图。建图和预览可以先不接电控。实跑前确认没有其他速度发布者，底盘接收 `/cmd_vel` 的 `geometry_msgs/msg/Twist`，按大 Yaw 坐标系解释 linear.x、linear.y（m/s），角速度全零。程序不提供串口桥。另行验证方向、急停、遥控接管、超时停车和制动距离。
+
+## 3　手控建图与读图检查
+
+**旧外参地图要重建。** 已用本套外参建好同一场地且标志物位置未变，可直接检查地图。
+
+```bash
+./slam map exam_01 --lite --keep
+```
+
+1. 平地静止等到 **手控巡场**。手控覆盖起终点、两列标志物外弧、横向加减速区和可辨认的墙角。保持相邻视野重叠，固定朝向时多从不同位置补扫盲区。建图程序不发送自转指令。
+2. 回到起点，查看回环和地面覆盖。停稳并保持传感器运行，点击 **结束采集并保存地图**。至少需 12 个有效关键帧。看到 **地图已保存** 再关闭 RViz。保留整个 `maps/exam_01/`，同名地图不会覆盖。
+3. 执行下列检查。校验失败时核对地图、标定和车体配置，勿修改清单跳过校验。详见[手控 SLAM](../SLAM.md)。
+
+```bash
+./slam check exam_01
+```
+
+## 4　摆车、静止重定位和六点预览
+
+```bash
+./real nav exam_01 --lite --formation=0.25
+```
+
+1. 以规则图向右为 0°，向上为 90°。车身水平，车头沿场地轴线，允许 0°、90°、180°、270°，偏差不超过 2°。按本车仿真结果优先 **车头向左 180°，起步向右平移**。地图旋转时以场地为准。车心放在起点中心 15 cm 内。
+2. 看左下角 **四标测评 0.25 m/s · 预览**。静止等待 **已定位**，核对当前扫描、墙面与模型对齐。若有对称歧义，可手控移到有明显参照物的位置重定位，再回起点。停稳后点 **锁定当前朝向**。
+3. 点 **四标绕行**，输入四个标志物中最大的外接圆半径，单位 cm。方形取对角线一半。按 **G**，依次点击 **起点 → 右下标 → 左下标 → 右上标 → 左上标 → 终点**。选标志物中心，点错可撤销。
+4. 点 **预览路径**，核对橙线依次绕过四标外侧，检查弯道、边界、车身余量及低处盲区。若提示视野不足，取消并手动重新摆车，停稳后再锁向。提示的换向角度只供参考，程序不会自动转向。
 
 ![隔离 RViz 预览，示例限速 2.4 m/s](rviz-formation.png)
+
+## 5　低速实跑与测评提速
+
+关闭预览窗口，清场并确认电控接管有效。在隔离场地先做低速联调。下列命令会启用实车速度出口。
+
+```bash
+./real nav exam_01 --lite --formation=0.25 --drive
+```
+
+重新完成第 4 节的定位、锁向、六点选取和预览。确认面板显示 **实车** 且路线正确，再点 **发送目标**。面板显示已通过数量和从接单定位帧到确认停稳的用时。**按 Esc 或点停止并解锁可取消。** 异常时优先用硬件急停或遥控接管。退出后用 `./real report` 查看最近一次摘要。
+
+提高速度时，先测量当前地面、载荷和电量下能稳定达到的制动减速度。限速范围为 (0, 3] m/s，制动参数为正值且不超过 4 m/s²。省略制动参数时沿用 vehicle.yaml 的 braking，默认 0.40 m/s²。速度越高，预检所需的制动空间越大。每次改参数先预览，再用同样参数加 `--drive` 重启。
+
+```bash
+# 仿真成绩对应的路线预览，不启用实车速度输出
+./real nav exam_01 --lite --formation=3.0 --trial-braking=4.0
+```
+
+**3.0 和 4.0 仅为仿真取值。** 实车按实测能力逐级提高限速。若制动距离过长，降低限速，勿虚增制动参数。预览通过也不能证明实车可以按该速度安全停下。
+
+每次重新开终端，从 Git 克隆安装的车载机可直接执行以下命令回到预览。
+
+```bash
+cd ~/rm27-formation/hardware
+./real nav exam_01 --lite --formation=0.25
+```
+
+## 6　现场排查
+
+| 现象 | 处理 |
+|---|---|
+| 等待雷达和 IMU | 查网卡、雷达供电、驱动是否重复、ROS 域以及 `/livox/lidar`、`/livox/imu` 是否持续发布 |
+| 看到普通导航面板 | 检查是否带了 `--formation=数值`，关闭旧窗口并从本分支 hardware 目录重启 |
+| 地图拒绝加载 | 核对地图名、完整目录和外参。外参变化后换新名称重新建图 |
+| 视野不足或路线被拒绝 | 查六点顺序、标志半径、朝向、弯道地面覆盖及实际回波，保留视野保护 |
+| 发送后没有平移 | 先取消任务，核对实车模式、授权、锁向及速度订阅者，查看 `./real report` |
+
 
 ## 路线与视野
 

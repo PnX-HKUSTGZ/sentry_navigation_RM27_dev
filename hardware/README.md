@@ -1,10 +1,12 @@
 # RM27 V313 实车导航与手控 SLAM
 
+**[完整形态测评专用安装与启动指南](docs/formation.md)**　包括配网、建图、六点预览、实车授权和现场排查。
+
 这是一份独立的 ROS 2 工作区，面向车载 Linux 小电脑。沿用旧车 RViz2 的 Displays、Orbit、机器人模型和地图显示，左下角增加 **RM27 Control**。所有操作都在同一个 RViz 窗口完成。实车与仿真共用 V313 全局定位和地形规划源码，实车前端使用 Point-LIO，控制端只允许固定朝向平移。
 
 目前适合先做手控建图和静止定位联调。实车平移、制动距离、偏航保持和机械收折尚未实测。**默认导航只预览，建图与预览均不创建速度发布者。**
 
-本次交付的共享源码对应 `844c438`。运行 `./slam check` 应看到 **V313 共享内核**。旧车目录和旧地图可以保留，请在独立目录中构建，避免串用先前的 ROS 工作区。实车低速控制器独立于仿真控制器，不采用仿真中的自转、自动收折或任务间自动退让动作。
+本次交付的共享源码按 V313 发布提交 `5a59f7a` 的清单校验。运行 `./slam check` 应看到 **V313 共享内核**。旧车目录和旧地图可以保留，请在独立目录中构建，避免串用先前的 ROS 工作区。实车低速控制器独立于仿真控制器，不采用仿真中的自转、自动收折或任务间自动退让动作。
 
 [倒头外参与电控核对](docs/field-audit.md) · [完整形态高速测评](docs/formation.md) · [普通四标绕行](docs/slalom.md) · [手控 SLAM 与回环](SLAM.md) · [建图界面](docs/rviz-map.png) · [手动对齐](docs/rviz-bearing.png) · [预览模式](docs/rviz-nav.png) · [实车模式](docs/rviz-drive.png) · [验证结果](docs/validation.md) · [接口和参数](docs/integration.md)
 
@@ -14,7 +16,7 @@
 
 **使用完整 Git 仓库**时，进入仓库根目录，执行 `cd hardware`，先执行 `./tools/pinned_core.sh` 从本地 Git 提取并校验实车内核，再安装依赖。离线包已包含该内核。不需要仿真工作区、Gazebo 或示例地图。
 
-**离线部署**时，在完整仓库的 `hardware/` 下运行 `./slam package`，会将 V313 所需的共享源码一并装入 `dist/` 的独立包。把压缩包和同名的 `.sha256` 文件一起复制到小电脑，在一个**没有同名工作区的目录**内解压。不要从开发机拷贝 build、install 或 log。
+**离线部署**时，在完整仓库的 `hardware/` 下运行 `./tools/pinned_core.sh && ./slam package`，会将 V313 所需的共享源码一并装入 `dist/` 的独立包。把压缩包和同名的 `.sha256` 文件一起复制到小电脑，在一个**没有同名工作区的目录**内解压。不要从开发机拷贝 build、install 或 log。
 
 ```bash
 sha256sum -c sentry_navigation_RM27_V313_real_slam.tar.gz.sha256
