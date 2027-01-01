@@ -1749,7 +1749,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "hardware/src/sentry_real/launch/real.launch.py",
      "point_lio",
-     77
+     81
     ],
     [
      "hardware/src/point_lio/src/laserMapping.cpp",
@@ -1919,17 +1919,17 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "hardware/src/sentry_real/launch/real.launch.py",
      "if drive:",
-     78
+     82
     ],
     [
      "hardware/src/sentry_real/real_nav/station.py",
      "def navigate(",
-     310
+     317
     ],
     [
      "hardware/src/sentry_real_rviz/src/controls.cpp",
      "Controls::courseChanged(",
-     604
+     607
     ]
    ],
    "more": null,
@@ -1971,7 +1971,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "hardware/src/sentry_real/real_nav/motion.py",
      "def accept(",
-     330
+     334
     ],
     [
      "hardware/src/sentry_real/core/bindings.cpp",
@@ -2010,19 +2010,29 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
    ],
    "steps": [
     "测评模式在近处和远处检查低位回波，只允许沿可见方向行驶。保留盲区中的障碍。四标模式按定位顺序确认外弧，受阻不改道，停稳后计时结束。",
-    "比较连续扫描中同一车面的位置，靠近时增大避让范围。",
+    "比较连续扫描中同一车面的位置，靠近时增大避让范围。制动标定单独使用一条直线，检查实测速向和指令方向。",
     "检查制动终点、停车和交接期间的车流。有冲突时保持零指令，重新确认停稳。"
    ],
    "refs": [
     [
+     "hardware/src/sentry_real/real_nav/brake.py",
+     "class Run",
+     94
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/brake.py",
+     "def measure(",
+     11
+    ],
+    [
      "hardware/src/sentry_real/real_nav/motion.py",
      "class NearView",
-     15
+     16
     ],
     [
      "hardware/src/sentry_real/real_nav/motion.py",
      "def course_warning(",
-     310
+     314
     ],
     [
      "hardware/src/sentry_real/real_nav/formation.py",
@@ -2032,7 +2042,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "hardware/src/sentry_real/real_nav/motion.py",
      "def observe_face(",
-     90
+     91
     ],
     [
      "src/sentry_navigation/src/face_motion.cpp",
@@ -2042,12 +2052,12 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "hardware/src/sentry_real/real_nav/motion.py",
      "def stop_conflict(",
-     234
+     235
     ],
     [
      "hardware/src/sentry_real/real_nav/motion.py",
      "def follow(",
-     461
+     477
     ],
     [
      "hardware/src/sentry_real/real_nav/protocol.py",
@@ -2084,7 +2094,7 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "hardware/src/sentry_real/real_nav/station.py",
      "def publish_tf(",
-     360
+     392
     ],
     [
      "hardware/src/sentry_real/real_nav/guard.py",
@@ -2099,17 +2109,17 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
     [
      "hardware/src/sentry_real/real_nav/guard.py",
      "def output(",
-     141
+     144
     ],
     [
      "hardware/src/sentry_real/real_nav/guard.py",
      "def inertial(",
-     199
+     205
     ],
     [
      "hardware/src/sentry_real/real_nav/guard.py",
      "def tick(",
-     204
+     210
     ]
    ],
    "more": null,
@@ -2506,6 +2516,12 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
  },
  "changes": [
   [
+   "制动标定",
+   "在固定朝向下测量零速指令到车身停稳的距离",
+   "独立速度出口记录首次零速时间并维持停车。工作站从 Point-LIO 车心位移估计实速和停距，按车轴分别统计，不自动修改控制参数。",
+   "near"
+  ],
+  [
    "测评车部署",
    "从发布分支提取实车内核",
    "安装脚本从 V313 发布历史中提取实车所需文件，逐个校验后供建图、定位和规划共用。",
@@ -2797,16 +2813,16 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
  },
  "files": {
   "config/navigation.yaml": "4abc9dd692dd1674a4991cd60f9560c4694b1da235a6dc5dd2cc566066add2d8",
-  "evaluation/formation/bridge.py": "a60fd5cc504fe45adc0dfb527740c091a632dc99f16c89672fe6f8db4fb18903",
+  "evaluation/formation/bridge.py": "8a865a17081ea7626aea0af1d36bc070e3a0b58c93636a7c6944edaaf3e5847d",
   "evaluation/formation/chart.py": "1aafb0c8d5e853910ca7260aa45b8009cd91318c71f3939ab044105e639945f3",
-  "evaluation/formation/field.py": "54103eba868c6a175412bb513f1b68a70b1fe5e5275a11ed2568e4fef1d42b6e",
+  "evaluation/formation/field.py": "87d65e5c104d0aaa1f21ee9d16fe8c628f7eac338c96ae19e819400605796c45",
   "evaluation/formation/run": "fd42e40005ce8cdd61b688954f6b4ff5206bf2a44dd2800efb6861e78058e8fa",
-  "evaluation/formation/score.py": "71654fadb793b33ae6f05f722803129f81e73f708ab9441697152dd7c89f713c",
+  "evaluation/formation/score.py": "80a1063f6d52d20f1b078705907676340aed6bb87819d391b6fdfaccef3ef10e",
   "evaluation/navigation/circuit.py": "7e74d9ddb395b08415d7f99137ed3e37321888ff209d780d27d344858523ec5d",
   "evaluation/navigation/demo.py": "e191debb100d245bff345d0e4779b1a102512752a9d001bef89b1106108aa42a",
   "evaluation/navigation/fixed_audit.py": "5280024c124967bdd842c060a5fb0ba4be908620722cb6c02d7110281fd576c3",
   "evaluation/navigation/run.py": "1610db8806cabb1aaa240f82aafba60f2bb26c9735e05e479380432cf8569b5e",
-  "hardware/real": "47954d9788b39e99c1e081a13ac9f64100dbc1c5795bacbc26bcd6463cc514cc",
+  "hardware/real": "6220077b078bae680fbd322bf525a1652a02fbea62f40f8c7b4cfa923560fd03",
   "hardware/src/point_lio/CMakeLists.txt": "a7cb49b93d76d7e8cf7249299822db6ccc55a35a95203056155fa2330c093810",
   "hardware/src/point_lio/include/adaptive_lio.hpp": "bf990cb0e89c8217f899639a7a3fe504eba5147ed1ef8be7aa672fd050cec06e",
   "hardware/src/point_lio/include/common_lib.h": "ea46dabf24b2029323620c38349c7159c6af198f18337735ac83a7b4ab0a43be",
@@ -2839,28 +2855,29 @@ dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size
   "hardware/src/sentry_real/core/V313.sha256": "85a9db1ee374f3b88ca6b4fcb1adb10145b9aeb4f5a523bf1c706dea89c36b58",
   "hardware/src/sentry_real/core/bindings.cpp": "148c3b4cd32106c7b71e371037ac7bf7dd787c93f08912949c7ab7ad87d49ac6",
   "hardware/src/sentry_real/core/voxels.hpp": "a1b6ec2309e17325e59c04e3e6af900b852d9a5ae8b23b9c764e025396edd49e",
-  "hardware/src/sentry_real/launch/real.launch.py": "00c6c64c28d949b0c7b2242734afc0fb1f4b258d9619bd3438ae1b7bd487c419",
+  "hardware/src/sentry_real/launch/real.launch.py": "8233bc6d590d3fd5fda86a43832d43f276c8e4e456661ca505c21897fd2e6b2a",
   "hardware/src/sentry_real/package.xml": "e1a71af1fa8d79864da2b03ec84e3c56aa8e3cec032517a12b2f94e54d24946c",
   "hardware/src/sentry_real/real_nav/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "hardware/src/sentry_real/real_nav/brake.py": "c4379ff650085d0c2bd56d44a8eed9be576f7f68389c7678730ca9970d1e85c7",
   "hardware/src/sentry_real/real_nav/display.py": "30895c33014cb17f7827041099d0ef7925877f2b74afce6cb5db5ab2bb815408",
   "hardware/src/sentry_real/real_nav/formation.py": "1085b08c98128d1b909242705aa65a54a557b4f32286244c8f2e7f44f5ce00ed",
-  "hardware/src/sentry_real/real_nav/guard.py": "525dc79030f6213f589011031f1ec9e2cab2ceeedd002ad969dad1bbde400a05",
+  "hardware/src/sentry_real/real_nav/guard.py": "04f10093099012a4d2522f5e3d92e2b0bc8261d9b7a85675fc12f535d56d7354",
   "hardware/src/sentry_real/real_nav/inputs.py": "c34b0c4de7e2e45e976961e66828bb388648702ce0d258277f4efb1643868406",
   "hardware/src/sentry_real/real_nav/localization.py": "38393ede35122e426db208c497158c23275bf5f960246c05d92a265d6213be72",
   "hardware/src/sentry_real/real_nav/maps.py": "48d6f78facf021b64908b2be74762dea4a86cd15bc3a531fa7d065d36232e152",
   "hardware/src/sentry_real/real_nav/model.py": "4bc3f3f281f117bdd2e44f5f887e8a26bf16e0f16d683fe256c2259f6af18d22",
-  "hardware/src/sentry_real/real_nav/motion.py": "a9f57072a1721931dfe916b2e9e20912af1365d2bb31aa1e3a99914d7d3c2192",
+  "hardware/src/sentry_real/real_nav/motion.py": "83c2109f02810a872353d860e3e566f1eb42b76d44ae854f7047d3eb706a3742",
   "hardware/src/sentry_real/real_nav/protocol.py": "a83a9867365f82a6490b1df9eefe481f319ee6cd464a2c45c05aabfb9e7821ef",
-  "hardware/src/sentry_real/real_nav/report.py": "e2d6b29b7ec18286ed52b574687395b1b173c66bc18987a211a89ed86aab53ed",
-  "hardware/src/sentry_real/real_nav/settings.py": "9760d386f887cc33a25e1b175561a3324650d5fb585b15e27ad14fbb24315817",
+  "hardware/src/sentry_real/real_nav/report.py": "bfe5ffe79cc541eb6897eb9e875011ec5686f7b63f9c44371559406203fc2b5a",
+  "hardware/src/sentry_real/real_nav/settings.py": "2b091adbe11511e505754e80ece923dc5b0a4450a903d079a44c321fe49fa4cc",
   "hardware/src/sentry_real/real_nav/slalom.py": "955a45b396befe7c60fc023bb04e86651ced58f839d6c6f737db0d92432fe34a",
-  "hardware/src/sentry_real/real_nav/station.py": "48a79690917cef460134cc2b36c2230cecb858fde8103ffd02a9975d32525601",
+  "hardware/src/sentry_real/real_nav/station.py": "c5a3fc5268f3762bffc4d26badaa839bbc40aa2075132e6a9406d000b655bf0d",
   "hardware/src/sentry_real/real_nav/volume.py": "650f1705829a56c6d8f8f26098e59944949b02ccf9c68a9428f20e9a7231f3c1",
   "hardware/src/sentry_real/scripts/real_guard": "56b8747a1c34752f6162d533a03a66af412257c1821693b06631b966a1b4a3bb",
   "hardware/src/sentry_real/scripts/real_station": "7dec97055d81a37a0ba9cd3eadb42dbba9afcd9a907dd0cdaaae29901bf73a9c",
   "hardware/src/sentry_real_rviz/rviz/nav.rviz": "8043248834bd917e36a04058c60a3eb52c1a640bf397ed67976e6b81ba34acc6",
   "hardware/src/sentry_real_rviz/rviz/visual.urdf": "4391c6fe7b3215b71507d33b55fec73efbaa67c7044c139f3b9a4140cd51d2bd",
-  "hardware/src/sentry_real_rviz/src/controls.cpp": "cfd8f3b14965ee53202e42e1b6475697561d7124cda6404ae48a2799226a2fcb",
+  "hardware/src/sentry_real_rviz/src/controls.cpp": "b74f7fcfbbd3de76a452bd2e6c664ec7e2366a46928c742b6732d80c0e876fba",
   "hardware/src/sentry_real_rviz/src/controls.hpp": "33d41b0095af6fe30cee1afac67c4646789d732ba8d26b86184e41bdee29a3fc",
   "hardware/tools/check.py": "0719c54e4029ef75fdcc3a20e9f88a6b7c26a3227cf97e4e8839d94885e663d3",
   "hardware/tools/pinned_core.sh": "1c95e621ed537e4d6c693a510ce4d4d9520d087ac3cb9776f1eb03e589ea6ffb",

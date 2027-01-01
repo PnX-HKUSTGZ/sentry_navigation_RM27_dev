@@ -84,7 +84,9 @@ class FieldReport:
                     record = self.pending.get()
                     if record is None:
                         break
-                    msg = json.dumps(record, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                    msg = json.dumps(
+                        record, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+                    )
                     handler.emit(logging.makeLogRecord({"msg": msg}))
             finally:
                 handler.close()
@@ -125,7 +127,11 @@ def summary(directory):
         print("尚无现场记录。启动建图或导航后会自动记录摘要。")
         return
     a, b = rows[0], rows[-1]
-    print(a["run"], a["name"], "建图" if a["mode"] == "map" else "实车平移" if a["drive"] else "仅预览")
+    print(
+        a["run"],
+        a["name"],
+        "建图" if a["mode"] == "map" else "实车平移" if a["drive"] else "仅预览",
+    )
     print(f'{b["elapsed"]:.1f} 秒 · {b["scans"]} 帧 · {b["sensors"]}')
     if b["elapsed"] > a["elapsed"]:
         cpu = (b["cpu_s"] - a["cpu_s"]) * 100 / (b["elapsed"] - a["elapsed"])
@@ -140,5 +146,54 @@ def summary(directory):
         print(f"  {t:7.2f} s", "  ".join(filter(None, key)))
 
 
+def brake_report(directory):
+    paths = list(Path(directory).glob("brake-*.jsonl"))
+    if not paths:
+        print("尚无有效制动记录")
+        return
+    path = max(paths, key=lambda p: p.stat().st_mtime_ns)
+    print("最近有有效样本的标定会话", path)
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    if not rows:
+        print("尚无有效制动记录")
+        return
+
+    def display(value):
+        return "—" if value is None else f"{value:.3f}"
+
+    print(
+        "方向  实速(m/s)  总停距(m)  停时(s)  起步加速度  延迟(s)  拟合减速度  等效减速度  保守值(m/s²)"
+    )
+    for row in rows:
+        print(
+            row["axis"],
+            "   ".join(
+                display(row[k])
+                for k in (
+                    "speed_mps",
+                    "distance_m",
+                    "stop_s",
+                    "accel_mps2",
+                    "delay_s",
+                    "decel_mps2",
+                    "effective_mps2",
+                    "conservative_mps2",
+                )
+            ),
+        )
+    last = rows[-1]
+    print("目标速度", last["target_mps"], "m/s · 有效次数", last["counts"])
+    print("— 表示分辨率或样本不足。以下结果仅适用于本次速度及现场条件。")
+    if last.get("directional_mps2"):
+        print("仅对应单轴的参考值 (m/s²)", last["directional_mps2"])
+    if last["recommended_mps2"] is None:
+        print("未给出全向建议，请确认四向各有至少 3 次有效测量且制动能力足够。")
+    else:
+        print("低速测评参考 --trial-braking=" + str(last["recommended_mps2"]))
+
+
 if __name__ == "__main__":
-    summary(sys.argv[1])
+    if sys.argv[2:] == ["brake"]:
+        brake_report(sys.argv[1])
+    else:
+        summary(sys.argv[1])

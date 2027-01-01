@@ -9,7 +9,8 @@ import numpy as np
 from _real_core import FaceMotion
 
 from .model import wrap, rz
-from . import slalom, formation
+from . import slalom, formation, brake
+from .settings import brake_test_limit
 
 
 class NearView:
@@ -237,7 +238,9 @@ class Watch:
 
 
 class Controller:
-    def __init__(self, v, engine, grid, trial_speed=0.0, trial_braking=0.0):
+    def __init__(self, v, engine, grid, trial_speed=0.0, trial_braking=0.0, brake_speed=0.0):
+        self.brake_speed = brake_test_limit(brake_speed, trial_speed)
+        self.brake_result = None
         self.trial_speed = formation.limit(trial_speed)
         self.braking = (
             formation.brake_limit(self.trial_speed, trial_braking, v.braking)
@@ -249,10 +252,11 @@ class Controller:
         self.view = NearView(grid, v)
         # Trial mode uses a near band and a second full-width band.
         self.far_view = None
-        if self.trial_speed:
+        if self.trial_speed or self.brake_speed:
             # The mounted MID360 has a blind side. Require the centre
             # band nearby and the full vehicle width at the braking horizon.
-            self.view.shoulder_bins = 2
+            if self.trial_speed:
+                self.view.shoulder_bins = 2
             radius = 3.0
             self.far_view = NearView(grid, v)
             self.far_view.radius = radius
@@ -267,7 +271,7 @@ class Controller:
 
     def stop(self, note, unlock=True):
         self.note = note
-        self.course = self.profile = None
+        self.run = self.course = self.profile = None
         self.goal = None
         self.path = np.empty((0, 2))
         self.command = np.zeros(2)
@@ -341,6 +345,16 @@ class Controller:
         if token and self.watch.stop_conflict(self.pose.xy, self.pose.stamp):
             self.note = "交接停车位受阻，请确认周围安全后重新选点"
             return False
+        if self.brake_speed:
+            if marks is not None:
+                raise ValueError("标定仅允许单点直线")
+            self.run = brake.Run(self, goal)
+            self.path = self.run.path
+            self.goal = self.path[-1].copy()
+            self.index = 0
+            self.token = token
+            self.note = "已检查直线，车将提前刹停"
+            return True
         if self.trial_speed and marks is None:
             raise ValueError("完整形态测评仅允许六点绕行")
         if marks is not None:
@@ -424,10 +438,12 @@ class Controller:
         if (
             not prev
             or np.linalg.norm(pose.xy - prev.xy)
-            > (self.trial_speed or self.v.max_speed) * dt * 1.75 + 0.025
+            > (self.brake_speed or self.trial_speed or self.v.max_speed) * dt * 1.75 + 0.025
         ):
             self.stop("实测位移异常，任务已取消")
             return
+        if self.run:
+            return self.run.step(self, dt)
         self.follow(dt)
 
     @property

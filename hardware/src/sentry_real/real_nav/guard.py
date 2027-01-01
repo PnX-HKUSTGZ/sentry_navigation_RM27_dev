@@ -11,7 +11,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.executors import ExternalShutdownException
 
-from .settings import Vehicle, trial_limit
+from .settings import Vehicle, trial_limit, brake_test_limit
 from .protocol import ACTION, GATE, HEARTBEAT, INTENT, PANEL, packet, read, valid_token, value
 
 
@@ -49,7 +49,8 @@ class ImuWatch:
 class Lease:
     """Each operator action is single-use. A timeout cannot re-arm an old goal."""
 
-    def __init__(self, v, trial_speed=0.0):
+    def __init__(self, v, trial_speed=0.0, brake_speed=0.0):
+        self.brake_speed = brake_test_limit(brake_speed, trial_speed)
         self.trial_speed = trial_limit(trial_speed)
         self.v = v
         self.action = -1.0
@@ -75,6 +76,8 @@ class Lease:
         self.action = d["sent"]
         self.stop("已取消授权")
         t = d.get("token")
+        if self.brake_speed and "slalom" in d:
+            return
         if (
             self.trial_speed
             and d.get("op") == "goal"
@@ -119,7 +122,7 @@ class Lease:
         x, y, stamp, error = [d.get(k) for k in ("x", "y", "frame", "error")]
         if (
             not all(value(f) for f in (x, y, stamp, error))
-            or math.hypot(x, y) > (self.trial_speed or self.v.max_speed) + 0.00001
+            or math.hypot(x, y) > (self.brake_speed or self.trial_speed or self.v.max_speed) + 0.00001
             or abs(error) > self.v.yaw_limit_deg
             or stamp <= self.frame
             or (self.xy is not None and stamp - self.frame >= self.v.frame_timeout)
@@ -171,7 +174,10 @@ class Output(Node):
         self.lease = Lease(
             Vehicle.load(self.declare_parameter("vehicle", "").value),
             self.declare_parameter("trial_speed", 0.0).value,
+            self.declare_parameter("brake_speed", 0.0).value,
         )
+        self.zero_token = ""
+        self.zero_stamp = None
         self.imu = ImuWatch()
         self.create_subscription(Imu, "/livox/imu", self.inertial, qos_profile_sensor_data)
         self.pub = self.create_publisher(Twist, "/cmd_vel", 1)
@@ -216,6 +222,13 @@ class Output(Node):
             cmd = Twist()
             cmd.linear.x, cmd.linear.y = xy
             # All angular components stay zero, even on slopes.
+            if self.lease.brake_speed:
+                # Once a run has requested zero, never resume it on a late intent.
+                if self.zero_token == self.lease.token:
+                    cmd = Twist()
+                elif xy == (0., 0.):
+                    self.zero_token = self.lease.token
+                    self.zero_stamp = time.time()
             self.pub.publish(cmd)
             self.pending = 4
         elif self.pending > 0:
@@ -229,6 +242,7 @@ class Output(Node):
                     ready=ready,
                     token=self.lease.token,
                     blocked=self.lease.blocked,
+                    zero_stamp=self.zero_stamp if self.zero_token == self.lease.token else None,
                     note=self.lease.note if imu_ok else "等待连续且新鲜的 IMU",
                 )
             )

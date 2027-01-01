@@ -8,12 +8,14 @@ helptext() {
 ./real build [--gui-test] [--cpu]      # 低内存编译可在前面加 JOBS=1
 ./real check [NAME] [--field]          # 仅检查本机，可选地图与现场网卡
 ./real check --cmd-vel                 # 驱动关闭时只读检查 ROS 速度接口
+./real brake-report                    # 查看最近有有效制动记录的会话
 ./real report                          # 查看最近一次现场运行摘要
 ./real test                            # 算法和 ROS 回归，不连接实车
 ./real test-sensors [--loop]           # 合成 MID360 和 IMU，运行实际 Point-LIO
 ./real test-stack [--lite]             # 本机隔离启动 RViz、前端和工作站并测量资源
 ./real test-gui [--rolling]            # 需图形桌面，先 build --gui-test
 ./real map NAME [--lite] [--external-driver]
+./real nav NAME --brake-test=MPS [--lite] [--drive]  # 选直线标定，0.25 至 1 m/s
 ./real nav NAME [--formation=MPS] [--trial-braking=MPS2] [--lite] [--drive] [--external-driver] [--cpu]
 
 地图放在 maps/NAME 下。建图全程手控，导航默认只预览。
@@ -26,6 +28,7 @@ HELP
 
 case "${1:-}" in
   help|-h|--help|"") helptext; exit 0;;
+  brake-report) exec /usr/bin/python3 src/sentry_real/real_nav/report.py "$PWD/reports" brake;;
   report) exec /usr/bin/python3 src/sentry_real/real_nav/report.py "$PWD/reports";;
 esac
 if [[ ! -r /opt/ros/jazzy/setup.bash ]]; then
@@ -97,6 +100,7 @@ if [[ -z "$name" || "$name" == -* || "$name" == *[^[:alnum:]_-]* ]];then
   echo "地图名只用文字、数字、下划线或短横线，不能以短横线开头" >&2; exit 2
 fi
 shift 2
+brake_speed=0.0
 trial_speed=0.0
 trial_braking=0.0
 drive=false
@@ -105,6 +109,12 @@ cuda=true
 lite=false
 for opt in "$@";do
   case "$opt" in
+    --brake-test=*)
+      brake_speed=${opt#*=}
+      if [[ "$mode" != nav || ! "$brake_speed" =~ ^[0-9]+([.][0-9]+)?$ ]] ||
+         ! /usr/bin/python3 -c 'import sys;sys.exit(not .25<=float(sys.argv[1])<=1)' "$brake_speed"; then
+        helptext; exit 2
+      fi;;
     --trial-braking=*)
       trial_braking=${opt#*=}
       if [[ ! "$trial_braking" =~ ^[0-9]+([.][0-9]+)?$ ]]; then helptext; exit 2; fi;;
@@ -124,6 +134,9 @@ for opt in "$@";do
     *) helptext;exit 2;;
   esac
 done
+if [[ "$brake_speed" != 0.0 && ( "$trial_speed" != 0.0 || "$trial_braking" != 0.0 ) ]]; then
+  echo "标定和四标测评参数不能混用" >&2; exit 2
+fi
 if [[ "$drive" == true && ( "$mode" != nav || "$frontend" == external_frames ) ]]; then
   echo "只允许实车导航显式启用速度出口" >&2;exit 2
 fi
@@ -135,4 +148,4 @@ exec 9>.work/real.lock
 flock -n 9 || { echo "此目录已有一个建图或导航会话" >&2; exit 1; }
 exec ros2 launch sentry_real real.launch.py mode:="$mode" directory:="$PWD/maps/$name" \
   reports:="$PWD/reports" \
-  drive:="$drive" trial_speed:="$trial_speed" trial_braking:="$trial_braking" frontend:="$frontend" cuda:="$cuda" lite:="$lite" config:="$PWD/src/sentry_real/config"
+  drive:="$drive" brake_speed:="$brake_speed" trial_speed:="$trial_speed" trial_braking:="$trial_braking" frontend:="$frontend" cuda:="$cuda" lite:="$lite" config:="$PWD/src/sentry_real/config"

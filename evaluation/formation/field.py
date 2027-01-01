@@ -52,8 +52,11 @@ heading = int(os.environ.get("HEADING", 0 if original else 180))
 if heading % 90:
     raise ValueError("起步方向必须沿场地轴线")
 yaw = math.radians(heading % 360)
+spawn_x = -1.0 if os.environ.get("BRAKE_AXIS") == "Y" else -3.0
 Path("spawn.yaml").write_text(
-    "spawn_poses:\n  RMUC2027: {x: -3.0, y: -2.0, z: 0.08, roll: 0, pitch: 0, yaw: "
+    "spawn_poses:\n  RMUC2027: {x: "
+    + str(spawn_x)
+    + ", y: -2.0, z: 0.08, roll: 0, pitch: 0, yaw: "
     + str(yaw)
     + "}\n"
 )
@@ -96,13 +99,9 @@ if original:
 else:
     driver_mount = V.calibration["driver_mount"]
     rpy = " ".join(str(math.radians(driver_mount[k])) for k in ("roll", "pitch", "yaw"))
-    assert '-0.523598775598 0 0' in model.read_text()
+    assert "-0.523598775598 0 0" in model.read_text()
     mount = " ".join(map(str, V.imu_xyz))
-    robot = (
-        model.read_text()
-        .replace("0.0 0.126 0.130", mount)
-        .replace("-0.523598775598 0 0", rpy)
-    )
+    robot = model.read_text().replace("0.0 0.126 0.130", mount).replace("-0.523598775598 0 0", rpy)
     lens = " ".join(str(x + y) for x, y in zip(V.imu_xyz, V.calibration["lidar_to_imu_T"]))
     head, tail = robot.split("<xacro:mid360 ")
     assert 'xyz="$(arg xyz)"' in tail

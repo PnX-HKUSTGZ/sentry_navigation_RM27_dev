@@ -1,5 +1,6 @@
 """Gazebo sensors -> Livox packets -> actual field nodes -> Gazebo partition."""
 
+import json
 import sys, os, uuid, time, signal, math
 from pathlib import Path
 import numpy as np
@@ -42,6 +43,7 @@ class Sim:
 
 clock = Sim()
 guard.time = station.time = protocol.time = clock
+brake_speed = float(os.environ.get("BRAKE_SPEED", 0))
 rig = Rig(
     Path(Path("site.txt").read_text()).resolve(),
     "nav",
@@ -49,13 +51,17 @@ rig = Rig(
     vehicle=Path("cfg/vehicle.yaml").resolve(),
     raw=True,
     rviz_lite=True,
-    trial_braking=4.0,
-    trial_speed=float(os.environ.get("TOP", 2.4)),
+    brake_speed=brake_speed,
+    reports=Path.cwd() if brake_speed else "",
+    trial_braking=0.0 if brake_speed else 4.0,
+    trial_speed=0.0 if brake_speed else float(os.environ.get("TOP", 2.4)),
 )
 st = rig.station
 n = rig.ros
 mount = st.v.calibration["driver_mount"]
-r = Rotation.from_euler("xyz", [mount[k] for k in ("roll", "pitch", "yaw")], degrees=True).as_matrix()
+r = Rotation.from_euler(
+    "xyz", [mount[k] for k in ("roll", "pitch", "yaw")], degrees=True
+).as_matrix()
 gz = Node()
 pub = gz.advertise("/cmd_vel", Command)
 contacts = []
@@ -222,9 +228,11 @@ try:
                     rig.session,
                     op="goal",
                     token=rig.token,
-                    xy=SLALOM[-1].tolist(),
-                    slalom=SLALOM.tolist(),
-                    radius=0.1,
+                    **(
+                        dict(xy=[-1.0, 2.5] if os.environ.get("BRAKE_AXIS") == "Y" else [2.0, -2.0])
+                        if brake_speed
+                        else dict(xy=SLALOM[-1].tolist(), slalom=SLALOM.tolist(), radius=0.1)
+                    ),
                 )
             )
             sent = t
@@ -244,6 +252,7 @@ finally:
     np.savez(
         tag,
         attitudes=attitudes,
+        brake_rows=json.dumps(st.brake_rows),
         outcome=st.notice or st.ctrl.note,
         finish=finish if finish is not None else np.nan,
         truth=truth,

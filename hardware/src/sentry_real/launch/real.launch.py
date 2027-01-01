@@ -29,7 +29,11 @@ def start(context):
     speed = float(arg("trial_speed"))
     if not 0 <= speed <= 3 or (speed and mode != "nav"):
         raise RuntimeError("invalid formation mode or speed")
+    brake = float(arg("brake_speed"))
+    if brake and (not .25 <= brake <= 1 or speed or mode != "nav" or float(arg("trial_braking"))):
+        raise RuntimeError("invalid brake test")
     common = dict(
+        brake_speed=brake,
         trial_braking=float(arg("trial_braking")),
         trial_speed=speed,
         session=uuid.uuid4().hex,
@@ -72,7 +76,7 @@ def start(context):
     if frontend != "external_frames":
         # Mapping and the slalom visibility check need denser low returns.
         overrides = {"use_sim_time": False}
-        if mode == "map" or speed:
+        if mode == "map" or speed or brake:
             overrides["point_filter_num"] = 2
         add("point_lio", "pointlio_mapping", "point_lio", [yaml, overrides])
     if drive:
@@ -94,6 +98,7 @@ def start(context):
             additional_env={
                 "SENTRY_MODE": mode,
                 "SENTRY_SESSION": common["session"],
+                "SENTRY_BRAKE": str(brake) if brake else "",
                 "SENTRY_TRIAL": str(speed) if speed else "",
                 "SENTRY_DRIVE": "1" if drive else "0",
                 "QT_QPA_PLATFORM": "xcb",
@@ -117,6 +122,7 @@ def generate_launch_description():
                 default_value="internal",
                 choices=["internal", "external_driver", "external_frames"],
             ),
+            DeclareLaunchArgument("brake_speed", default_value="0.0"),
             DeclareLaunchArgument("trial_braking", default_value="0.0"),
             DeclareLaunchArgument("trial_speed", default_value="0.0"),
             DeclareLaunchArgument("drive", default_value="false", choices=["true", "false"]),

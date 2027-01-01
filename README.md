@@ -1,5 +1,7 @@
 # 完整形态测评特调版 · V313
 
+**[自动制动标定与报告](hardware/docs/brake.md)** · RViz 选直线，Point-LIO 测停距，四向分组统计。
+
 **[从安装到实跑的完整指南](hardware/docs/formation.md)** · [外参核对](hardware/docs/field-audit.md) · [手控建图](hardware/SLAM.md)
 
 车载部署进入 `hardware/`。本分支使用 MID360 和 Point-LIO 配套外参，固定倒头、水平起步，只发 XY 平移。加 `--formation` 启用四标专用规划和跟踪，默认仅预览。下方通用仿真流程可跳过。

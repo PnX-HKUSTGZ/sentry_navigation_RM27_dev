@@ -106,3 +106,13 @@ def trial_limit(speed):
     if type(speed) not in (float, int) or not 0 <= speed <= 3.0:
         raise ValueError("测评限速应在 0 至 3 m/s 之间")
     return float(speed)
+
+
+def brake_test_limit(speed, trial=0.0):
+    if (
+        type(speed) not in (int, float)
+        or (speed != 0 and not 0.25 <= speed <= 1)
+        or (speed and trial)
+    ):
+        raise ValueError("制动标定限速 0.25 至 1 m/s，不可与四标测评同时开启")
+    return float(speed)

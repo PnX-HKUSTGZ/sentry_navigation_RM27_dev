@@ -6,6 +6,8 @@ BASE = dict(version="V336", tag="freeze/RMUC2027-V336",
 
 # 最新解读排在最前，最后一项指向受影响的模块。保留冻结记录。
 CHANGES = [
+    ("制动标定", "在固定朝向下测量零速指令到车身停稳的距离",
+     "独立速度出口记录首次零速时间并维持停车。工作站从 Point-LIO 车心位移估计实速和停距，按车轴分别统计，不自动修改控制参数。", "near"),
     ("测评车部署", "从发布分支提取实车内核",
      "安装脚本从 V313 发布历史中提取实车所需文件，逐个校验后供建图、定位和规划共用。", "fixed"),
     ("测评车外参", "同步 MID360 驱动与 Point-LIO 光心位置",
@@ -131,7 +133,7 @@ FILES = {
     "launch": "hardware/src/sentry_real/launch/real.launch.py",
     "realcore": "hardware/src/sentry_real/CMakeLists.txt",
 }
-for name in ("guard", "station", "localization", "motion", "slalom", "formation", "protocol"):
+for name in ("guard", "station", "localization", "motion", "slalom", "formation", "brake", "protocol"):
     FILES[name] = f"hardware/src/sentry_real/real_nav/{name}.py"
 for name in ("legacy", "loop", "finalize", "real_export"):
     FILES[name] = f"hardware/tools/slam/slam_{name}.py"
@@ -399,8 +401,8 @@ NODES = {
         "沿路线移动时，反复检查低处能否看清、近处有没有障碍，并按能停住的距离限制速度。",
         "同步扫描、路线、当前速度", "实车速度请求 /sentry_real/intent",
         ["视野覆盖", "制动距离", "车面运动", "停车位复查"],
-        ["测评模式在近处和远处检查低位回波，只允许沿可见方向行驶。保留盲区中的障碍。四标模式按定位顺序确认外弧，受阻不改道，停稳后计时结束。", "比较连续扫描中同一车面的位置，靠近时增大避让范围。", "检查制动终点、停车和交接期间的车流。有冲突时保持零指令，重新确认停稳。"],
-        ["motion:class NearView", "motion:def course_warning(", "formation:def visible_velocity(", "motion:def observe_face(", "face_motion:FaceMotion::advance", "motion:def stop_conflict(", "motion:def follow(", "protocol:INTENT ="]),
+        ["测评模式在近处和远处检查低位回波，只允许沿可见方向行驶。保留盲区中的障碍。四标模式按定位顺序确认外弧，受阻不改道，停稳后计时结束。", "比较连续扫描中同一车面的位置，靠近时增大避让范围。制动标定单独使用一条直线，检查实测速向和指令方向。", "检查制动终点、停车和交接期间的车流。有冲突时保持零指令，重新确认停稳。"],
+        ["brake:class Run", "brake:def measure(", "motion:class NearView", "motion:def course_warning(", "formation:def visible_velocity(", "motion:def observe_face(", "face_motion:FaceMotion::advance", "motion:def stop_conflict(", "motion:def follow(", "protocol:INTENT ="]),
     "lease": module("授权与输出", "心跳 · 时效 · 限速", "shield", "实车",
         "实车有独立的速度发布器。它直接检查原始 IMU，并核对目标授权、面板心跳、速度请求和扫描时间。",
         "原始 IMU、操作授权、心跳、速度请求", "驱动模式下的 /cmd_vel",

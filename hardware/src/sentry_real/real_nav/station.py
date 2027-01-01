@@ -1,6 +1,8 @@
 """Single owner of the mapping / registration / alignment / follow state machine."""
 
+import json
 import math
+from . import brake
 import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -80,6 +82,7 @@ class Station(Node):
                 self.grid,
                 param("trial_speed", 0.0),
                 param("trial_braking", 0.0),
+                param("brake_speed", 0.0),
             )
         self.pose = None
         self.msg = "等待雷达和 IMU，先保持静止"
@@ -116,6 +119,8 @@ class Station(Node):
         self.create_subscription(FrontendFrame, "/point_lio/backend_frame", self.accept, sensor)
         self.create_timer(0.08, self.tick)
         reports = param("reports")
+        self.brake_rows = []
+        self.brake_file = Path(reports) / ("brake-" + self.session + ".jsonl") if reports else None
         self.report = FieldReport(reports, self.get_logger().warning) if reports else None
         if self.grid is not None:
             self.publish_map()
@@ -213,6 +218,8 @@ class Station(Node):
                         note = "预览模式，只显示路径，不输出速度"
                         if self.drive:
                             note = "预览未授权运动。点击发送目标后会重新规划"
+                        if c.run:
+                            note = f"标定 {c.run.axis} · 直线末端是安全边界，自动提前刹停"
                         if c.course:
                             note = f"四标绕行 · {c.course.length:.2f} m · 仅预览"
                             if c.profile:
@@ -321,7 +328,32 @@ class Station(Node):
             del self.path[:1200]
         c = self.ctrl
         before = c.reference
+        authorized = bool(c.run and self.lease_ok() and self.gate.get("token") == c.token)
+        if c.run:
+            c.run.sample(f, self.v)
+            if c.run.request is not None and c.run.zero is None and authorized:
+                zero = self.gate.get("zero_stamp")
+                if isinstance(zero, float) and c.run.request <= zero <= c.run.request + 0.4:
+                    c.run.zero = zero
         c.update(p, points, time.time() - p.stamp)
+        if c.brake_result is not None:
+            self.finish_token()
+            row, c.brake_result = c.brake_result, None
+            if authorized and self.fresh():
+                self.brake_rows.append(row)
+                stats = brake.summary(self.brake_rows)
+                if self.brake_file:
+                    try:
+                        self.brake_file.parent.mkdir(exist_ok=True, parents=True)
+                        with self.brake_file.open("a") as out:
+                            out.write(json.dumps(dict(row, **stats), allow_nan=False) + "\n")
+                    except OSError as exc:
+                        self.get_logger().error(f"制动记录写入失败 {exc}")
+                if stats["recommended_mps2"]:
+                    c.note += f" · 建议 {stats['recommended_mps2']:.2f} m/s²"
+                self.get_logger().info(f"{c.note} {stats} {self.brake_file}")
+            else:
+                c.note = "标定无效，授权或传感器状态异常"
         if before is not None and c.reference is None:
             self.preview = None
             self.notice, self.notice_at = c.note, time.monotonic()

@@ -26,6 +26,32 @@ def score(file):
                 np.percentile(np.linalg.norm(logs[:, 1:3] - estimate, axis=1), 95) * 100, 2
             ),
         )
+    if "brake_rows" in z and (rows := json.loads(str(z["brake_rows"]))):
+        row = rows[0]
+        moving = np.linalg.norm(cmds[:, 1:], axis=1) > 0.001
+        first = np.flatnonzero(moving)[0]
+        zero = first + np.flatnonzero(~moving[first:])[0]
+        t0 = cmds[zero, 0]
+        at = np.array([np.interp(t0, t, d) for d in (x, y)])
+        end = xy[t > t[-1] - 0.4].mean(axis=0)
+        d = np.linalg.norm(end - at)
+        pre = (t >= t0 - 0.6) & (t < t0)
+        v = np.linalg.norm(np.polyfit(t[pre] - t0, xy[pre], 1)[0])
+        error = abs(d - row["distance_m"])
+        result.update(
+            axis=row["axis"],
+            truth_m=round(d, 4),
+            measured_m=round(row["distance_m"], 4),
+            truth_mps=round(v, 4),
+            measured_mps=round(row["speed_mps"], 4),
+            passed=bool(
+                error < 0.02
+                and abs(v - row["speed_mps"]) < 0.05
+                and not moving[zero:].any()
+                and not result["contacts"]
+            ),
+        )
+        return result
     if not len(cmds) or not len(z["path"]):
         return result
     moving = np.linalg.norm(cmds[:, 1:], axis=1) > 0.001

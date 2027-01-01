@@ -148,6 +148,9 @@ Controls::Controls(QWidget* parent) : rviz_common::Panel(parent) {
   layout->setContentsMargins(1, 1, 1, 1);
   layout->setSpacing(3);
   title_ = label(mapping_ ? "手动建图" : drive_ ? "固定朝向导航 · 实车" : "固定朝向导航 · 仅预览");
+  const auto brake = qEnvironmentVariable("SENTRY_BRAKE");
+  if (!brake.isEmpty() && !mapping_)
+    title_->setText(QString("制动标定 %1 m/s · %2").arg(brake, drive_ ? "实车" : "预览"));
   const auto trial = qEnvironmentVariable("SENTRY_TRIAL");
   if (!trial.isEmpty() && !mapping_)
     title_->setText(QString("四标测评 %1 m/s · %2").arg(trial, drive_ ? "实车" : "预览"));
@@ -486,7 +489,7 @@ void Controls::render() {
   pick_->setEnabled(locked && idle && tool_ && getDisplayContext()->getFixedFrame() == "map");
   const bool slalom = course_->isChecked();
   const bool picking = pick_->isEnabled();
-  course_->setEnabled(qEnvironmentVariable("SENTRY_TRIAL").isEmpty() && (picking || (slalom && idle)));
+  course_->setEnabled(qEnvironmentVariable("SENTRY_BRAKE").isEmpty() && qEnvironmentVariable("SENTRY_TRIAL").isEmpty() && (picking || (slalom && idle)));
   undo_->setVisible(slalom);
   radius_->setVisible(slalom);
   undo_->setEnabled(picking && !marks_.isEmpty());
