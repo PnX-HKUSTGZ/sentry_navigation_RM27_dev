@@ -2,8 +2,27 @@
 #include "sentry/perception.hpp"
 #include "sentry/spin.hpp"
 #include "sentry/crossing_queue.hpp"
+#include "sentry/parking_strip.hpp"
 
 namespace sentry {
+// Before the very first scan the vehicle and its command receiver may
+// still be starting. Run the idle stop loop at lidar cadence. An actual
+// scan, a task or a clock rewind permanently arms the 50 Hz controller.
+// Every untrusted control cycle still publishes an explicit stop.
+class InitialStandstill {
+ public:
+  bool due(double now,bool scan,bool task){
+    if(scan || task || !std::isfinite(now) || now<last_) armed_=true;
+    if(armed_) return true;
+    if(last_>=0. && now-last_<.099999) return false;
+    last_=now;
+    return true;
+  }
+ private:
+  bool armed_=false;
+  double last_=-1.;
+};
+
 // The inertial prediction can remain accurate after loss of a lidar packet,
 // but it cannot reveal a new obstacle. Limit the age of the actual scene
 // separately. A slower speed *after* braking cannot renew an old scene.
@@ -155,14 +174,19 @@ const char* name(Phase p);
 class RouteHold {
  public:
   bool active() const {return until_>=0.;}
-  void clear(){until_=-1.;cruise_=false;}
+  bool atExit() const {return at_exit_;}
+  void clear(){until_=-1.;cruise_=at_exit_=false;}
   bool safe(const Motion& m,const std::vector<Track>& tracks,double t,
             bool preview=false) const;
   bool wait(const Plan& route,const Plan& detour,const Motion& m,
             const std::vector<Track>& tracks,double t,bool flat_brake=false);
+  bool checkReversal(const Plan& route,const Plan& detour,const Motion& m,
+                     const std::vector<Track>& tracks,double t,double view_start);
+  bool checkLane(const Plan& route,const Plan& detour,const ReversingLane& lane,
+                 const Motion& m,const std::vector<Track>& tracks,double t);
  private:
   double until_=-1.;
-  bool cruise_=false;
+  bool cruise_=false,at_exit_=false;
 };
 
 // Estimate the velocity bias left by braking across the observed rail.
@@ -329,6 +353,58 @@ struct StopLoad {
 // the usual departure and clearance checks.
 struct ParkingRecheck {
   double first=-1.,last=-1.;
+  int edge_id=0;
+  double last_view=-1.;
+  Track::Bounds earlier{};
+  // On the return arc the far end can be clipped while the near
+  // plane and one lateral corner stay put. Check both across three
+  // dense scans. Any real advance of the near plane takes priority.
+  bool openingSide(const ParkedApproach& face,const Track& o){
+    if(o.stamp==last_view) return false;
+    const auto a=earlier;
+    const auto& b=o.previous_strip;
+    const auto& c=o.strip;
+    const bool continuous=edge_id==o.id && o.stamp-last_view>=.055 &&
+        o.stamp-last_view<=.145;
+    earlier=(o.step_dt>=.055 && o.step_dt<=.145)?b:Track::Bounds{};
+    edge_id=o.id;last_view=o.stamp;
+    if(!continuous || o.split_axis>=0 || std::min({a.observations,b.observations,c.observations})<650)
+      return false;
+    const int k=face.axis,s=1-k;
+    const auto front=[&](const auto& r){return face.sign>0?r.high[k]:r.low[k];};
+    const auto back=[&](const auto& r){return face.sign>0?r.low[k]:r.high[k];};
+    const bool positive=o.brake_hint[s]>0.;
+    const auto fixed=[&](const auto& r){return positive?r.low[s]:r.high[s];};
+    const auto edge=[&](const auto& r){return positive?r.high[s]:r.low[s];};
+    const double first_step=edge(b)-edge(a),step=edge(c)-edge(b);
+    return std::abs(front(c)-front(a))<.012 && std::abs(front(b)-front(a))<.009 &&
+           std::abs(front(c)-front(b))<.009 && std::abs(back(c)-back(b))<.035 &&
+           std::abs(fixed(c)-fixed(a))<.011 && std::abs(fixed(b)-fixed(a))<.011 &&
+           std::abs(fixed(c)-fixed(b))<.011 && std::abs(first_step)>.035 &&
+           first_step*step>0. && std::abs(step)>.042 && std::abs(step)<.145 &&
+           step*o.brake_hint[s]>0. && std::abs(step-2.*o.last_step[s])<.018;
+  }
+  // On the return arc a widening view can move the reported midpoint
+  // sideways as fast as a real car. Require two broad raw strips, a
+  // stationary side, and both ends along the approach axis. This can
+  // request a zero command only. It never validates the stopping pose.
+  static bool widening(const Track& o,int axis){
+    const auto& e=o.edges;
+    if(axis<0 || axis>1 || e.end!=o.stamp || e.end-e.begin<.055 || e.end-e.begin>.15 ||
+       !e.older.observations || !e.previous.observations || o.strip.observations<80 ||
+       !o.last_step.allFinite() || !o.brake_hint.allFinite()) return false;
+    const V2 low=e.previous.low-e.older.low,high=e.previous.high-e.older.high;
+    const int side=1-axis;
+    const bool positive=o.brake_hint[side]>0.;
+    const double stable=positive?low[side]:high[side];
+    const double expanded=positive?high[side]:-low[side];
+    const double step=std::abs(o.last_step[side]);
+    return low.allFinite() && high.allFinite() &&
+           std::max(std::abs(low[axis]),std::abs(high[axis]))<.014 &&
+           std::abs(stable)<.011 && expanded>.042 && expanded<.145 &&
+           o.last_step[side]*o.brake_hint[side]>0. && step>.018 &&
+           std::abs(2.*step-expanded)<.018;
+  }
   bool hold(const ParkedApproach& face,const Track& o,double t){
     if(face.id<=0 || o.id!=face.id || face.axis<0 || face.axis>1 ||
        !o.shapeKnown() || o.unseen || o.hits<8 || o.measured.observations<5 ||
@@ -338,9 +414,11 @@ struct ParkingRecheck {
        (first>=0. && (t-first>.305 || o.stamp-last>.15))){
       *this={};return false;
     }
+    const bool opening=openingSide(face,o);
     if(first<0.){
       if(std::abs(o.brake_hint[1-face.axis])<=.20 || o.anchor_radius<.32 ||
-         o.last_extent<.30 || o.last_extent>o.anchor_radius-.025) return false;
+         o.last_extent<.30 || (o.last_extent>o.anchor_radius-.025 &&
+                              !widening(o,face.axis) && !opening)) return false;
       first=last=o.stamp;
     }
     if(o.stamp>last){
@@ -356,6 +434,7 @@ struct ParkingRecheck {
 // view of both ends on a near-complete lateral span after braking.
 // This evidence is local to the final dwell, never a clearance grant.
 struct ParkingHandoff {
+  HeadOnDwell head_on{};
   int id=0;
   double first=-1.,last=-1.;
   V2 ends=V2::Zero();
@@ -364,14 +443,49 @@ struct ParkingHandoff {
   // sweep before relinquishing motion control.
   int scanned=0;
   bool wide=false;
-  bool reacquired(double angle,double rate,bool broad){
+  // Returning from the exit can uncover the whole face in one frame.
+  // The preceding cropped frame cannot confirm that the newly visible
+  // edge is stationary. Compare independent scans, never control ticks.
+  double full_stamp=-1.,full_front=0.;
+  bool confirmed=false;
+  bool confirmReturn(bool visible,double front){
+    if(!visible || !std::isfinite(front+first+last) || first<0. || last<first){
+      full_stamp=-1.;
+      confirmed=false;
+      return false;
+    }
+    if(full_stamp<first || last<full_stamp || last-full_stamp>.15 ||
+       front-full_front>.008){
+      full_stamp=last;
+      full_front=front;
+      confirmed=false;
+      return false;
+    }
+    if(last-full_stamp>=.060){
+      full_stamp=last;
+      full_front=front;
+      confirmed=true;
+    }
+    return confirmed;
+  }
+  bool reacquired(double angle,double rate,bool broad,bool returned=false){
     if(!std::isfinite(angle+rate) || angle<1.87 || angle>3.06 || std::abs(rate)>1.90){
       scanned=0;return false;
     }
     if(!scanned && (broad || wide)) scanned=1;
     if(scanned==1 && rate<-.38 && angle<2.45) scanned=2;
     if(scanned==2 && rate>.38 && angle<2.50) scanned=3;
-    return scanned==3 && broad;
+    // Once released the joint goes home. A broad scan near the end
+    // of the return stroke can already be leaving the side sector.
+    // Predict the angle after the stationary handoff using the same
+    // encoder response as ParkingScan. Only defer release here. This
+    // prediction is never evidence for the next action.
+    if((scanned!=3 && !returned) || !broad || rate< -1.5) return false;
+    constexpr double interval=.80,home_rate=-1.5,accel=3.2;
+    const double braking=std::min(interval,(rate-home_rate)/accel);
+    const double projected=angle+rate*braking-.5*accel*braking*braking+
+                           home_rate*(interval-braking);
+    return projected>=1.72;
   }
   bool stationary(const ParkedApproach& face,const Track& o,double brake,double t){
     const int k=face.axis;
@@ -411,109 +525,110 @@ struct ParkingHandoff {
   }
 };
 
+// Seeing an exit and proving a neighbour stationary are different
+// observations. A lateral recheck restarts the entire stop proof.
+// Keep only the encoder stroke when the chassis, the near plane and
+// one corner are continuously measured at the same place.
+struct ExitObservation {
+  int id=0,stage=0,axis=-1,sign=0;
+  double began=-1.,last=-1.,front=0.,yaw=0.;
+  V2 at=V2::Zero(),side=V2::Zero();
+  bool low=false,high=false;
+  void observe(const ParkedApproach& face,const Track& o,const Motion& m,const Joints& j,
+               double t,const ParkingHandoff* pause=nullptr){
+    const int k=face.axis;
+    const double angle=wrap(j.yaw);
+    if(k<0 || k>1 || std::abs(face.sign)!=1 || o.id<=0 || o.id!=face.id ||
+       !o.shapeKnown() || o.unseen || o.split_axis>=0 || o.hits<8 ||
+       o.strip.observations<650 || !o.strip.low.allFinite() || !o.strip.high.allFinite() ||
+       !std::isfinite(angle+j.dyaw+t+j.t+o.stamp) || t-o.stamp>.16 || t<o.stamp ||
+       t-j.t>.060 || j.t-t>.015 || angle<1.87 || angle>3.06 || std::abs(j.dyaw)>1.90 ||
+       !(std::abs(o.last_step[k])<.020 && std::abs(o.brake_hint[k])<=.08 &&
+         m.velocity.head<2>().norm()<.028 && std::abs(m.omega.z())<.065 &&
+         ParkedApproach::aligned(m.base.heading(),m.omega.z()))){
+      *this={};return;
+    }
+    const double plane=face.sign>0?o.strip.high[k]:o.strip.low[k];
+    const V2 span(o.strip.low[1-k],o.strip.high[1-k]);
+    if(!stage){
+      if(!pause || pause->id!=o.id || pause->scanned<2 || pause->last<0. ||
+         o.stamp<pause->last || o.stamp-pause->last>.15 ||
+         std::abs(plane-(face.sign>0?pause->ends.y():pause->ends.x()))>.012) return;
+      id=o.id;axis=k;sign=face.sign;stage=pause->scanned;
+      began=t;at=m.base.xy();yaw=m.base.heading();front=plane;
+      side=span;low=high=true;
+    } else {
+      low&=std::abs(span.x()-side.x())<=.012;
+      high&=std::abs(span.y()-side.y())<=.012;
+      if(o.id!=id || k!=axis || face.sign!=sign || t<began || t-began>1.10 ||
+         o.stamp<last || o.stamp-last>.15 || (!low && !high) ||
+         std::abs(plane-front)>.012 || (m.base.xy()-at).norm()>.008 ||
+         std::abs(wrap(m.base.heading()-yaw))>.012){
+        *this={};return;
+      }
+    }
+    last=o.stamp;
+    if(stage==2 && j.dyaw>.38 && angle<2.50) stage=3;
+  }
+};
+
 // A short scan across both the parked face and the way out. The
 // upright controller accepts only rotate / return-to-home requests.
 // The measured velocity predicts the next turning point. Use separate
 // switching angles to allow for service latency and the drive response.
 struct ParkingScan {
+  enum class Stroke { exit, first_face, return_face };
   double began=-1.;
   bool forward=false;
+  double interrupted=-1.;
+  ExitObservation exit{};
   bool active() const {return began>=0.;}
-  void update(const Gimbal& g,double now){
+  void update(const Gimbal& g,double now,Stroke stroke=Stroke::exit){
     if(!active()) return;
     const double angle=wrap(g.joints.yaw),rate=g.joints.dyaw;
-    if(!g.raisedForView() || now<began || now-began>4.0 ||
+    if(!std::isfinite(now+g.joints.t+began) || now<began || now-began>4.0 ||
        now-g.joints.t>.060 || g.joints.t-now>.015 ||
        !std::isfinite(angle+rate) || angle<1.87 || angle>3.06 || std::abs(rate)>1.90){
       *this={};return;
     }
-    if(!g.spinning && rate<-.46 && angle<=2.61) forward=true;
-    if(g.spinning && rate>.46 && angle>=2.38) forward=false;
-  }
-};
-
-// Preserve the two observed ends along the normal of a parked face
-// when only the near strip remains in the scan. A clipped strip can
-// support withdrawal but cannot qualify a parking box, a map edit or
-// a new track. All three scans must share an actual transverse edge.
-class ParkingStrip {
- public:
-  struct Closing {double speed=0.,advance=0.;};
-  Closing observe(const Track& o,const V2& axis,double wall,const V2& anchor){
-    const auto& s=o.strip;
-    const V2 span=s.high-s.low;
-    const int k=std::abs(axis.x())>.5?0:1;
-    const int j=1-k;
-    if(s.observations<12 || o.split_axis>=0 || o.unseen || o.id<=0 || o.hits<8 ||
-       !span.allFinite() || span[k]<.40 || span[k]>.75 || span[j]<.095 || span[j]>.76 ||
-       std::abs((o.p-anchor)[j])>.29 || o.stamp<=last_.t){
-      *this={};return {};
+    // A single roll-rate impulse at yaw reversal can cancel the entire
+    // observation arc. Retain only its original deadline for two ticks.
+    // No spin request or motion can use the interrupted reading.
+    if(interrupted>=0. && (now<interrupted || now-interrupted>.045)){
+      *this={};return;
     }
-    const auto point=[&](double x){return axis[k]*x;};
-    const Sample now{o.stamp,std::max(point(s.high[k]),point(s.low[k])),
-                     std::min(point(s.high[k]),point(s.low[k])),s.low[j],s.high[j],s.observations};
-    const auto a=first_,b=last_;
-    first_=last_;last_=now;
-    if(a.t<0. || b.t-a.t<.055 || b.t-a.t>.15 || now.t-b.t<.055 || now.t-b.t>.15 ||
-       std::abs((a.front+a.back)/2.-anchor.dot(axis))>.14) return {};
-    const double u=b.front-a.front,v=now.front-b.front;
-    const double s1=b.back-a.back,s2=now.back-b.back;
-    const double shift=now.front-wall;
-    const double center=(now.front+now.back)/2.-anchor.dot(axis);
-    // Dense side views can show a real launch before the new front
-    // clears the union of all parked returns. Require motion at both
-    // ends and an almost fixed transverse edge on every scan. This is
-    // evidence for a short withdrawal only, never for a clear goal.
-    const auto spread=[](double x,double y,double z){
-      return std::max({x,y,z})-std::min({x,y,z});
-    };
-    const double edge=std::min(spread(a.left,b.left,now.left),spread(a.right,b.right,now.right));
-    // After two stable wide views, the first displacement of both
-    // ends and the measured centre can already consume a large part
-    // of the clearance. A common lateral edge rules out a pivot crop.
-    if(std::min({a.count,b.count,now.count})>=420 && edge<=.005 &&
-       std::min({a.right-a.left,b.right-b.left,now.right-now.left})>.39 &&
-       std::abs(u)<.017 && std::abs(s1)<.023 &&
-       v>=.022 && s2>=.020 && v+s2>=.047 && std::max(v,s2)<.086 &&
-       std::abs(v-s2)<.021 && std::abs(o.last_step.dot(axis)-.5*(v+s2))<.008 &&
-       o.last_step.dot(axis)>.021 && (o.last_measurement-anchor).dot(axis)>.025 &&
-       center>.024 && center<.16 && shift>=.010 && shift<=.17)
-      return {std::clamp(.5*(v+s2)/(now.t-b.t),.25,1.12),center};
-    // When the side has just come back into view, the previous
-    // trailing edge can move outwards as the crop opens. Accept a
-    // launch only if the front kept advancing, both edges now advance
-    // together and the raw centroid corroborates this last step.
-    if(std::min({a.count,b.count,now.count})>=320 && edge<=.0045 &&
-       u>=.007 && u<.040 && v>=.019 && v<.086 && u+v>=.030 &&
-       s1>-.024 && s1<.020 && s2>=.026 && s2<.087 &&
-       std::abs(v-s2)<.031 && s1+s2>=.015 && std::abs(u+v-s1-s2)<.026 &&
-       o.last_step.dot(axis)>.020 && (o.last_measurement-anchor).dot(axis)>.021 &&
-       center>=.021 && center<=.15 && shift>=.010 && shift<=.15)
-      return {std::clamp(.5*(v+s2)/(now.t-b.t),.25,1.12),center};
-    // A cropped side can show faster motion at the trailing edge.
-    // Accept a smaller final front step only when both steps at both
-    // ends agree in sign, and the trailing edge clears the noise band.
-    const bool paired=u>=.009 && v>=.010 && s1>=.010 && s2>=.017 &&
-        u+v+s1+s2>=.060 && edge<=.004;
-    if(std::min({a.count,b.count,now.count})>=180 && edge<=.006 &&
-       std::min({u,v,s1,s2})>=-.004 && std::max({u,v,s1,s2})<=.09 &&
-       u+v>=.024 && s1+s2>=.008 && u+v+s1+s2>=.038 && (v>=.014 || paired) && v+s2>=.030 &&
-       std::abs(u+v-s1-s2)<=.039 && std::abs(v+s2-u-s1)<=.080 &&
-       center>=.013 && center<=.19 && shift>=-.012 && shift<=.20)
-      return {std::clamp(.5*(u+v+s1+s2)/(now.t-a.t),.20,1.12),center};
-    if(std::min({a.right-a.left,b.right-b.left,now.right-now.left})>=.37 ||
-       edge>=.030) return {};
-    if(u<.009 || v<.017 || s1<.006 || s2<.012 || u+v<.044 || s1+s2<.036 ||
-       std::max({u,v,s1,s2})>.115 || std::abs(u-s1)>.027 || std::abs(v-s2)>.027 ||
-       std::abs(u+v-s1-s2)>.030 || shift<.026 || shift>.25 ||
-       center<.036) return {};
-    return {std::clamp(.5*(u+v+s1+s2)/(now.t-a.t),.20,1.12),shift};
+    if(!g.raisedForView()){
+      exit={};
+      if(g.connected && g.want_upright && std::abs(g.joints.roll-kPi/2)<.003 &&
+         std::abs(g.joints.droll)<.10){
+        if(interrupted<0.) interrupted=now;
+        forward=false;
+      } else *this={};
+      return;
+    }
+    interrupted=-1.;
+    // The encoder can still report a fast return when a new sweep is
+    // requested. During service response and deceleration the low sector
+    // continues towards the lateral exit. Anticipate the reversal to
+    // avoid cropping the face. The prediction affects aiming only. The
+    // handoff still requires the measured stroke and actual lidar edges.
+    const double turning_angle=angle+.11*rate+rate*std::abs(rate)/6.4;
+    if(!g.spinning && rate<-.46 &&
+       (angle<=2.61 || (angle<2.76 && turning_angle<=2.38))) forward=true;
+    // On the last return to the face, leave enough angular travel for
+    // the homing joint to keep seeing the neighbour through the stop.
+    // Account for the switch latency and the measured stopping arc.
+    // Only the observation target changes. Clearance and handoff still
+    // require actual measurements, including after the next goal.
+    if(g.spinning && rate>.46 && angle>=2.38){
+      // When the chassis finishes braking, a short stroke can expose
+      // only a corner. Finish looking at the first face before the
+      // exit stroke. Only measured edges can advance the scan stage.
+      if(stroke==Stroke::first_face && angle<2.50 && turning_angle<2.67) return;
+      if(stroke==Stroke::return_face && angle<2.54 && turning_angle<2.90) return;
+      forward=false;
+    }
   }
- private:
-  struct Sample {
-    double t=-1.,front=0.,back=0.,left=0.,right=0.;
-    int count=0;
-  } first_,last_;
 };
 
 // A rejected park can leave the chassis inside the lateral projection
@@ -549,6 +664,23 @@ class ParkingDeparture {
   // An older observation can still forbid a turn back into the lane.
   // It cannot initiate motion or stand in for a new scan.
   V2 withdrawalSide(const V2& p,double t) const;
+  bool retainWarning(const Gimbal& g,const V2& p,double t) const;
+  struct Exit {
+    V2 outward,side;
+    bool closing,handoff=false;
+    bool diagonal() const {return closing || handoff;}
+    bool accepts(const V2& u) const {
+      return u.dot(side)>=.52*u.norm() && u.dot(outward)>=(diagonal()?.48:0.)*u.norm();
+    }
+  };
+  // Arm only after an accepted successor action and uninterrupted
+  // measurements of the parked vehicle through the idle interval.
+  void resume(double t){resumed_=t;}
+  bool resumed(double t) const {return resumed_>=0. && t>=resumed_ && t-resumed_<=.48;}
+  double faceAdvance(double t) const {return strip_.faceAdvance(t);}
+  std::optional<Exit> exit(const V2& p,const V2& goal,
+                            const std::vector<Track>& tracks,double t,
+                            const V2& previous=V2::Zero()) const;
   std::optional<double> watchRate(const Motion& m,double t,bool clearing=false) const;
   V2 waitingStep(const V2& p,const std::vector<Track>& tracks,double t) const;
  private:
@@ -561,7 +693,18 @@ class ParkingDeparture {
   std::optional<Track> motion_;
   // A clipped contour can corroborate a side to avoid without giving
   // a reliable speed to extrapolate.
-  double caution_stamp_=-1.,caution_radius_=0.,approach_stamp_=-1.;
+  double caution_stamp_=-1.,caution_radius_=0.,approach_stamp_=-1.,resumed_=-1.;
+};
+
+// Retain only sensor evidence across a successful close stop. This
+// object cannot issue a command. A new action still needs a fresh
+// measurement, a valid swept retreat and the normal brake checks.
+struct ParkingObservation {
+  ParkedApproach face;
+  ParkingDeparture history;
+  V2 base;
+  double began,stamp;
+  bool observe(const V2& p,const std::vector<Track>& tracks,double t);
 };
 
 // A short side-to-side crossing close to a level destination. Use a
@@ -569,6 +712,7 @@ class ParkingDeparture {
 // Neither this point nor its viewing direction changes the goal.
 struct CrossingWatch {
   V2 stop,look;
+  bool parallel=false,prepare=false;
   static double budget(const World& w,const Plan& route,const V2& start,const V2& goal);
   static std::optional<CrossingWatch> pick(const V2& from,const V2& goal,
                                           const std::vector<Track>& tracks,double t);
@@ -576,6 +720,12 @@ struct CrossingWatch {
 };
 
 struct TrafficView {
+  static std::optional<double> outwardBrake(const Motion& m,const V2& step,
+                                            const std::vector<Track>& tracks,double t);
+  static std::optional<double> brakingAtGoal(const Motion& m,const V2& goal,
+                                             const Track& car,double now,double spin);
+  static bool holdYieldView(const Motion& m,const V2& step,const std::vector<Track>& tracks,
+                            double t);
   static bool dampingClear(const Motion& m,const V2& command,
                            const std::vector<Track>& tracks,double now);
   static bool reversal(const Motion& m,const Track& o,const V2& command,double now,double delay);
@@ -583,13 +733,30 @@ struct TrafficView {
   static std::optional<double> rate(const Motion& m,const V2& travel,
                                     const std::vector<Track>& tracks,double now);
   static std::optional<double> retreat(const Motion& m,const V2& step,
-                                       const std::vector<Track>& tracks,double now);
+                                       const std::vector<Track>& tracks,double now,
+                                       bool turn_clear,double sweep);
 };
 
 // Keep the measured edge of a parked neighbour in the low lidar sector
 // until the final turn. Its larger, unobserved disk may otherwise block
 // the goal halfway through the stop. This changes only the viewing angle.
 struct ParkingView {
+  // A rejected docking chord leaves an aligned body beside the same
+  // neighbour. Do not turn a square corner into that face or rotate the
+  // low sector off it in the short interval before the next replan.
+  // This can only inhibit yaw, never grant translation or arrival.
+  static bool holdAlignment(const ParkedApproach& face,const Track& car,
+                            const Motion& m,double began,double now){
+    if(face.id<=0 || car.id!=face.id || car.unseen || car.split_axis>=0 ||
+       car.hits<8 || car.strip.observations<80 || face.axis<0 || face.axis>1 ||
+       (face.sign!=1 && face.sign!=-1) || !(now>=began && now-began<.26) ||
+       !(now>=car.stamp && now-car.stamp<.18) ||
+       !ParkedApproach::aligned(m.base.heading(),m.omega.z()) ||
+       !(m.velocity.head<2>().squaredNorm()<.45*.45)) return false;
+    const V2 r=m.base.xy()-car.p;
+    const double outward=face.sign*r[face.axis];
+    return outward>.46 && outward<1.02 && std::abs(r[1-face.axis])<.52;
+  }
 
   // A brief loss of free start cells should not launch a fresh sweep
   // in the middle of a stop. Brake toward the requested yaw only if
@@ -625,9 +792,12 @@ struct ParkingView {
   // establish that its owner has not driven off since that observation.
   struct Watch {
     double rate=0.,speed=0.;
+    bool aligning=false,parallel=false;
   };
   static std::optional<Watch> approach(const Motion& m,const ParkedApproach& face,
-                                       const std::vector<Track>& tracks,double t);
+                                       const std::vector<Track>& tracks,double t,
+                                       std::optional<double> arrival={},
+                                       const Joints* returning=nullptr);
   // When the final heading hides the other car, turn through its bearing
   // first. Otherwise the shorter arc may lose the last exposure before
   // even beginning the turn. No change to the requested arrival yaw.
@@ -767,6 +937,9 @@ class Navigator {
   bool advance(Goal goal,double now);
   void cancel();
   void hold();
+  void holdForScan(double now,double stamp);
+  unsigned restoredTrails() const {return restored_trails_;}
+  void observeIdle(const Motion& m,const Perception& scene,const Gimbal& g,double t);
   // A manual restart can rotate the upright head only when the last
   // sensor fix permits the full swept disk, outside every narrow lane.
   bool openForScan(const Motion& m,const Perception& scene,double t) const {
@@ -807,6 +980,17 @@ class Navigator {
            phase_==Phase::raise || phase_==Phase::narrow;
   }
   std::optional<double> viewAge() const {return view_age_;}
+  const ParkingHandoff* parkingScan() const {
+    return cfg_.field_grade && scan_arc_.active()?&handoff_:nullptr;
+  }
+  int exitStage() const {return scan_arc_.exit.stage;}
+  double faceAdvance() const {return departure_.faceAdvance(last_t_);}
+  const char* withdrawalVeto() const {return withdrawal_veto_;}
+  const char* parkingEvidence() const {
+    if(stopped_observation_) return "observing";
+    if(departure_.resumed(last_t_)) return "resumed";
+    return nullptr;
+  }
   const char* crossingBlock() const {
     return last_t_>=crossing_block_at_ && last_t_-crossing_block_at_<.14?
         last_crossing_block_:nullptr;
@@ -860,6 +1044,7 @@ class Navigator {
   double exit_shift_=-1.;
   double fold_bias_=0.;
   std::optional<double> view_age_;
+  const char* withdrawal_veto_=nullptr;
   double spin_rate_=cfg_.spin_rate,spin_command_=0,slack_=0,turn_bias_=0;
   Phase phase_=Phase::idle;
   std::optional<Goal> goal_;
@@ -871,11 +1056,17 @@ class Navigator {
   RouteHold route_hold_;
   std::optional<CrossingWatch> watch_;
   CrossingQueue crossing_queue_;
+  ReversalHistory reversal_;
+  bool keep_bearing_=false;
+  StoppedEdge stopped_edge_;
   RecentLane recent_lane_;
+  std::optional<RecentLane::BrakeTrail> delayed_trail_;
+  unsigned restored_trails_=0;
   const char* last_crossing_block_=nullptr;
   double crossing_block_at_=-1.;
   double watch_start_=-1.,watch_budget_=0.;
   ParkingDeparture departure_;
+  std::optional<ParkingObservation> stopped_observation_;
   V2 last_=V2::Zero();
   V2 hold_point_=V2::Zero();
   V2 turn_point_=V2::Zero();
@@ -887,6 +1078,7 @@ class Navigator {
   int clearing_id_=0;
   ParkingRecheck recheck_;
   ParkingHandoff handoff_;
+  ApproachFace approach_face_;
   std::optional<V2> bend_;
   double last_look_=-10.,look_recheck_=-1.,sweep_brake_until_=-1.;
   bool at_turn_point_=false;

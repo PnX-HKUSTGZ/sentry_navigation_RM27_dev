@@ -96,6 +96,37 @@ SCENARIOS["patrol_all"] = SCENARIOS["patrol"]
 # change. These clocks are fixed before launch, including the run-in
 # from the normal spawn point to centre_west.
 FIELD_ONLY = {"field_traffic"}
+# Prefixes with exactly the same five scripts as the circuit. Even
+# parked vehicles in the distance can affect association and replans.
+for scenario, course in (("field_opening_multi", "opening_turn"), ("field_east_multi", "east_return")):
+    FIELD_ONLY.add(scenario)
+    SCENARIOS[scenario] = SCENARIOS["field_traffic"]
+    COURSE_ACTORS[scenario] = course
+# Independent full-lap checks. Shift the clocks of the four remote
+# vehicles together; the first encounter, speeds, pauses, number of
+# passes, maps, goals and acceptance criteria all stay unchanged.
+for scenario, advance in (("field_traffic_early", 1.65), ("field_traffic_late", -1.65)):
+    FIELD_ONLY.add(scenario)
+    COURSE_ACTORS[scenario] = "six_gate"
+    first_car, *others = SCENARIOS["field_traffic"]
+    SCENARIOS[scenario] = [first_car, *(
+        VehicleScript(car.x, car.y, tuple(
+            (a-advance, b-advance, x, y) for a, b, x, y in car.segments
+        )) for car in others
+    )]
+# Stop scoring after the third goal to isolate the first east crossing.
+# Keep the other four clocks identical to the late circuit. The middle
+# case is its exact prefix, including the return of the north shuttle.
+for start_ms in range(26250, 31051, 400):
+    scenario = f"field_junction_{start_ms}"
+    FIELD_ONLY.add(scenario)
+    COURSE_ACTORS[scenario] = "east_junction"
+    fleet = SCENARIOS["field_traffic_late"].copy()
+    east = fleet[1]
+    shift = (start_ms-28650)/1000.
+    fleet[1] = VehicleScript(east.x, east.y, tuple(
+        (a+shift, b+shift, x, y) for a, b, x, y in east.segments))
+    SCENARIOS[scenario] = fleet
 # Keep a moving object in view beyond the exit. These are separate
 # fixtures for the existing two-direction ramp courses.
 FIELD_ONLY.update(("field_south_guard", "field_north_guard"))
@@ -123,10 +154,38 @@ for start_ms in (5000, 6000, 7000, 8000, 9000, 10000):
     FIELD_ONLY.add(scenario)
     COURSE_ACTORS[scenario] = "west_return"
     SCENARIOS[scenario] = shuttle((-7.80, -.64), (-5.25, -.64), 3., .60, (start_ms/1000., 2))
+# Observe the last return of the diagonal shuttle while the sentry
+# raises its head and looks for a way out on the upper landing.
+for start_ms in range(7800, 15001, 900):
+    scenario = f"field_exit_{start_ms}"
+    FIELD_ONLY.add(scenario)
+    COURSE_ACTORS[scenario] = "south_exit"
+    SCENARIOS[scenario] = shuttle((4.22, -2.74), (5.81, -.42), 3.20, .60, (start_ms/1000., 1))
 for scenario, start in (("field_turn_early", 11.), ("field_turn", 14.), ("field_turn_late", 17.)):
     FIELD_ONLY.add(scenario)
     COURSE_ACTORS[scenario] = "north_return"
     SCENARIOS[scenario] = shuttle((-4.61, 5.62), (-3.40, 5.62), 1.80, .80, (start, 4))
+# Short five-vehicle diagnostic for the last two goals of the northern
+# run. Keep the four-second stagger between the two western shuttles.
+# The approach from spawn and sensor history differ from a full lap.
+for start in range(12, 20):
+    scenario = f"field_turn_group_{start}"
+    FIELD_ONLY.add(scenario)
+    COURSE_ACTORS[scenario] = "north_return"
+    fleet = SCENARIOS["field_traffic"]
+    offset = fleet[3].segments[0][0] - start
+    SCENARIOS[scenario] = fleet[:3] + [
+        VehicleScript(car.x, car.y, tuple(
+            (a-offset, b-offset, vx, vy) for a, b, vx, vy in car.segments
+        )) for car in fleet[3:]
+    ]
+    # The two-goal course never visits either eastern intersection.
+    # Isolate the two western shuttles so both must actually be seen.
+    # Score the full five-vehicle mission separately on six_gate.
+    pair = f"field_turn_pair_{start}"
+    FIELD_ONLY.add(pair)
+    COURSE_ACTORS[pair] = "north_return"
+    SCENARIOS[pair] = SCENARIOS[scenario][3:]
 # A full-width interruption around the end of the leg. Trigger off
 # the action clock, never off the location of the vehicle under test.
 for start in (19, 21, 23):

@@ -60,6 +60,11 @@ def runtime():
         )
     CustomMsg()
     FrontendFrame()
+    require(
+        getattr(_real_core, "core_version", None) == "V313" and hasattr(_real_core, "FaceMotion"),
+        "已安装内核与 V313 不符，请核对共享源码并重新执行 ./slam build",
+    )
+    print("✓ V313 共享内核 · 定位、地形规划和车面运动检查")
     print(
         f"✓ Linux {platform.machine()} · ROS 2 Jazzy · Python {platform.python_version()} · {len(os.sched_getaffinity(0))} 个可用逻辑核"
     )
@@ -108,7 +113,9 @@ def runtime():
     except (OSError, AttributeError):
         accelerated = False
     print(
-        "· 检测到 CUDA 驱动和 PTX，实际后端见 RViz" if accelerated else "· 可使用纯 CPU 定位，无需 CUDA"
+        "· 检测到 CUDA 驱动和 PTX，实际后端见 RViz"
+        if accelerated
+        else "· 可使用纯 CPU 定位，无需 CUDA"
     )
 
 
@@ -144,7 +151,9 @@ def configuration():
         ipaddress.IPv4Address(addr[k + "_ip"])
         for k in ("cmd_data", "point_data", "imu_data", "push_msg")
     }
-    require(len(hosts) == 1 and len(net["lidar_configs"]) == 1, "MID360 应只有一个雷达和一致的接收 IP")
+    require(
+        len(hosts) == 1 and len(net["lidar_configs"]) == 1, "MID360 应只有一个雷达和一致的接收 IP"
+    )
     host = str(hosts.pop())
     dev = net["lidar_configs"][0]
     lidar = str(ipaddress.IPv4Address(dev["ip"]))

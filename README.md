@@ -4,9 +4,13 @@ PnX 哨兵导航 RM27 赛季开发仓（ROS 2 Jazzy / Livox MID360 / Gazebo Harm
 
 本仓库沿用 [RM27 旧导航工程](https://github.com/PnX-HKUSTGZ/sentry_navgation_RM27) 的仿真场地、机器人模型和传感器接口。定位、感知、规划与控制由 [sentry_navigation](src/sentry_navigation) 实现，通过 `/navigate_to_pose` 接收目标点。该接口用于 RMUC 2027 仿真。车载电脑使用独立的 [实车工作区](hardware/README.md)，支持 [手控 SLAM 建图](hardware/SLAM.md)、重定位和固定朝向选点导航。
 
-**当前版本 · V214**　[版本与实测结果](docs/RMUC2027-V214.md) · [复现六洞测试](docs/RMUC2027-V214.md#reproduce) · [传感器拟真](docs/field-trace.md) · [快速开始](#start)
+**[导航算法图谱](docs/architecture.html)**　从总览点进定位、规划、避障、过洞、训练建图和实车流程。浏览器可直接打开本地 HTML。用 `./tools/nav architecture` 查看工作区变化。[使用说明与每次迭代的同步步骤](docs/architecture.md)
 
-V214 增加逐点去畸变、路口让行与退让、贴边停车检查。主车加五辆旁车的固定三场均通过完整验收，共完成 39 个目标、24 次过洞。换种子复测有两场跑完全程，三场均未通过完整验收。详见[失败记录与过洞余量](docs/RMUC2027-V214.md#results)。
+**当前交付 · V313**　[选版和测试报告](docs/RMUC2027-V313-release.md) · [车载部署](hardware/README.md) · [手控建图](hardware/SLAM.md) · [仿真启动](#start)
+
+五辆脚本旁车、三张训练地图，V313 和 V258 在共同的 18 场里各严格通过 13 场。V313 在这组没有接触，另外 5 场都在西北段超时。独立的邻车突然起步测试仍有 3 场交接期接触。车端先做手控建图、静态定位和路线预览，保留固定朝向低速平移接口。**未做实车运动验收。**
+
+[与 V258 逐场对照](docs/RMUC2027-V313.md) · [传感器拟真](docs/field-trace.md) · [V214 历史报告](docs/RMUC2027-V214.md)
 
 <a id="demos"></a>
 
@@ -17,9 +21,11 @@ V214 增加逐点去畸变、路口让行与退让、贴边停车检查。主车
 | [![播放单车五圈演示](docs/demo/RMUC2027-5-laps-5x.jpg)](https://github.com/PnX-HKUSTGZ/sentry_navigation_RM27_dev/raw/refs/heads/main/docs/demo/RMUC2027-5-laps-5x.mp4) | [![播放五车三圈演示](docs/demo/RMUC2027-fleet-3-laps-5x.jpg)](https://github.com/PnX-HKUSTGZ/sentry_navigation_RM27_dev/raw/refs/heads/main/docs/demo/RMUC2027-fleet-3-laps-5x.mp4) |
 | [▶ RMUC2027-5-laps-5x](docs/demo/RMUC2027-5-laps-5x.mp4) · 01:56 | [▶ RMUC2027-fleet-3-laps-5x](docs/demo/RMUC2027-fleet-3-laps-5x.mp4) · 04:44 |
 
-点击封面可打开或下载 MP4。左侧为 Gazebo，右侧为 RViz，两段视频均按录屏时间加速 5 倍。视频沿用早期演示，多车视频包含主车和四台巡航车。V214 的六车评估单独记录。
+点击封面可打开或下载 MP4。左侧为 Gazebo，右侧为 RViz，两段视频均按录屏时间加速 5 倍。视频沿用早期演示，多车视频包含主车和四台巡航车。V313 的六车评估单独记录。
 
 ### 系统说明
+
+这份图谱对应 V313 交付源码。V336 是开发分支单独保留的图谱快照。每次迭代都要同步[图谱解读与版本记录](docs/architecture.md#每次迭代都要同步)，运行 `./tools/nav architecture --sync` 和 `./tools/nav architecture --check`。
 
 - **坐标变换与定位**
 
@@ -44,7 +50,7 @@ V214 增加逐点去畸变、路口让行与退让、贴边停车检查。主车
     ├── config/                     # 导航参数和 RViz 配置
     ├── docs/                       # 环境、使用说明和演示视频
     ├── evaluation/navigation/      # 建图评测、环线、多车和录屏
-    ├── evaluation/transfer/        # 拟真输入摘要、V214 结果和净空分析
+    ├── evaluation/transfer/        # 拟真输入、各版结果和净空分析
     ├── hardware/                   # MID360、Point-LIO、手控 SLAM 和实车 RViz
     ├── launch/                     # Gazebo 启动文件
     ├── maps/                       # RMUC 2027 示例训练地图
@@ -70,16 +76,20 @@ V214 增加逐点去畸变、路口让行与退让、贴边停车检查。主车
 - Gazebo Harmonic
 - RViz 2，图形仿真使用桌面环境或 WSLg
 
-首次使用请按[环境配置](docs/setup.md)安装依赖，并核对 [runtime.lock](simulation/runtime.lock) 中的版本。常规演示的主车导航使用 CPU。复现 V214 批量评估时用 CUDA 加速全局定位搜索，详见[环境说明](docs/setup.md)。
+首次使用请按[环境配置](docs/setup.md)安装依赖，并核对 [runtime.lock](simulation/runtime.lock) 中的版本。常规演示的主车导航使用 CPU。复现 V313 批量评估时用 CUDA 加速全局定位搜索，详见[环境说明](docs/setup.md)。
 
 ### 2.2 Build From Source
 
 #### 2.2.1 Create Workspace
 
+用 Git 获取本次发布的 V313。已有仓库时，先保存本地改动，再用 `git fetch origin --tags` 获取版本标签。
+
 ```bash
-git clone https://github.com/PnX-HKUSTGZ/sentry_navigation_RM27_dev.git
+git clone --branch RMUC2027-V313 --single-branch https://github.com/PnX-HKUSTGZ/sentry_navigation_RM27_dev.git
 cd sentry_navigation_RM27_dev
 ```
+
+车载电脑可直接跳到[手控建图与实车导航](#hardware)，无需安装 Gazebo。使用独立车载源码包时按[离线部署说明](hardware/README.md)解压。
 
 #### 2.2.2 Build
 
@@ -143,7 +153,7 @@ TRAIN=.work/runs/训练批次目录/01
 
 录屏保存在 `.work/recordings/`，默认输出原速分段。去掉 `--record` 可只显示窗口，换成 `--headless` 可无界面运行。详见[环线与录屏](docs/continuous.md)。
 
-#### 2.3.4 V214 动态避障评估
+#### 2.3.4 V313 动态避障评估
 
 已有示例训练地图时，可用下方命令跑一场无界面测试。每段限时 25 秒。结果目录中的 `report/review.html` 可离线查看每段轨迹与评分。
 
@@ -153,18 +163,19 @@ TRAIN=.work/runs/训练批次目录/01
   --drive-delay-ms 16 --drive-estimate-ms 15 --actor field_traffic
 ```
 
-`updated` 随本地建图结果变化。[原批次复现说明](docs/RMUC2027-V214.md#reproduce)提供固定训练地图和六组命令参数。
+`updated` 随本地建图结果变化。[V313 复核步骤](docs/RMUC2027-V313-release.md#reproduce)提供固定训练地图、同场种子和离线复算方法。
 
 <a id="hardware"></a>
 
 #### 2.3.5 手控建图与实车导航
 
-先按[车载部署说明](hardware/README.md)安装依赖。完整仓库可以直接编译，或用 `cd hardware && ./slam package` 生成独立源码包。单独拷贝 `hardware/` 会缺少 V214 共享源码。
+先按[车载部署说明](hardware/README.md)安装依赖。完整仓库可以直接编译，或用 `cd hardware && ./slam package` 生成独立源码包。单独拷贝 `hardware/` 会缺少 V313 共享源码。
 
 ```bash
 cd hardware
 JOBS=2 ./slam build --cpu
 ./slam check
+./real test
 ./slam test
 ```
 
@@ -176,7 +187,7 @@ JOBS=2 ./slam build --cpu
 ./real nav hall_01 --lite
 ```
 
-实车版共用 V214 的全局搜索、点面配准和地形规划。Point-LIO 提供已去畸变的同步帧。定位后手动对齐车身、锁向、选点，再预览路径。**建图和默认预览均不发布速度。** 实车只支持固定朝向平移，未启用自动旋转或收折过低洞。仿真数据不能作为实车精度或制动验收结果。详见[接口与限制](hardware/docs/integration.md)和[离线验证](hardware/docs/validation.md)。
+实车版共用 V313 的全局搜索、点面配准、地形规划和车面运动检测。Point-LIO 提供已去畸变的同步帧。定位后手动对齐车身、锁向、选点，再预览路径。**建图和默认预览均不发布速度。** 实车只支持固定朝向平移，未启用自动旋转或收折过低洞。仿真数据不能作为实车精度或制动验收结果。详见[接口与限制](hardware/docs/integration.md)和[离线验证](hardware/docs/validation.md)。
 
 ### 2.4 Launch Arguments
 

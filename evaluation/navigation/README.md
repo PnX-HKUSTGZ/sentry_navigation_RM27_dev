@@ -179,6 +179,29 @@ RUN=.work/runs/正式测试目录/01
 
 随机路线可使用 `--route-halves`。评测程序按下发前的目标顺序预先指定半场，名称重复也按序号处理。目标的允许误差圆触及中线时不给提示。每次重启只收到半场标志、时间窗和遮挡条件，不能读取目标坐标、停车位置或其他窗口的状态。只统计动作完成的窗口，保留停稳评分不合格的样本。加 `--unknown-side` 可在同一批窗口再移除提示，未获得提示的中线窗口只执行一次。这是离线条件试验，正式开局的半场来自队伍配置。
 
+## 拟真路口和靠停复盘
+
+[本交付的同场数据与复算](../../docs/RMUC2027-V313-release.md#reproduce)不依赖逐周期诊断。以下 `SENTRY_JUNCTION_TRACE` 采集命令仅适用于 V338 及后续带诊断的实验源码，**V313 没有该记录器**。为保留原评测版本，交付目录只带离线分析器，可另读已有的诊断批次。
+
+在仓库根目录运行。使用新的批次目录，保留失败场次。评审完成后，即使部分场次未通过，也可用第二条命令分析。
+
+```bash
+SENTRY_JUNCTION_TRACE=1 ./tools/nav batch -j 1 --review --wait-mode steady \
+  --output .work/batches/nw-example -- six_gate --map updated \
+  --sensor-profile driver --real-trace normal --sensor-seed 2642 \
+  --drive-delay-ms 16 --drive-estimate-ms 15 --actor field_traffic --cad --cuda
+python3 evaluation/navigation/junction_audit.py .work/batches/nw-example
+```
+
+默认关闭诊断。启用时，拟真主车将相关控制周期的决策合并到下一条状态记录，包含所试出口、停车路线、制动与否决原因。诊断不向控制器提供仿真位姿、车流时钟或其他机器人的真值。复测时固定训练地图摘要、输入配置、随机种子和验收协议。`updated` 会随建图结果变化。请将 `field_traffic`、`field_traffic_early`、`field_traffic_late` 分别汇总。后两项分别将四辆远端车的脚本提前、延后 1.65 秒。
+
+脚本只复盘第 4 号洞之后的西北段。各时刻以抬升结束后的第一条状态为零点。车心到达旁车名义路线的时刻 `plane_s` 来自离线观测，仅作对齐。车身此时可能仍在冲突区。
+
+- `first_test_s` 是首次实际检验出口的时刻。`first_open_s` 仅表示有候选通过初筛，控制器找到满意的出口就会停止枚举。没有记录不代表没有安全空档。
+- `launches` 分列采用路线、发出正向速度、通过制动检查的正向速度、开始沿出口移动 2 cm，以及通过后续通行检查的时刻。`travel_s` 要求测得速度超过 0.15 m/s，可能包含准备阶段的惯性。相同路线的持续校验单独计数。`trace_gap` 会中止归因。
+- `arrival` 中的余量是离本段时限还剩多少秒。首次进入半米、单次进入 5 cm 且速度不超过 0.05 m/s、进入停车确认、返回成功、独立验收该段通过分别记录。单帧低速不能代替停车和交接检查。阶段耗时按状态时间差累加，等待阶段可能发生实际退让。
+- `unavailable` 表示缺少相应的决策证据。旧版没有路口记录时仍可核对过线与停车时刻。接触、过洞、输入完整性和整圈结论以原评审为准。
+
 ## 对照与清理
 
 `RM27_SIM_VERSION=original ./tools/nav evaluate baseline --repeat 2 --map map` 用于与旧导航原版仿真对照。`v2` 的偏航、速度和碰撞基线不同，性能单列。`./simulation/sim test` 另含仿真器自检所需的真值模式，与以上导航评测互相隔离。

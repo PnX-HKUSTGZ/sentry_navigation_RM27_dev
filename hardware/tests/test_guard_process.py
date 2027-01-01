@@ -13,10 +13,12 @@ import rclpy
 from geometry_msgs.msg import Twist
 from std_msgs.msg import String
 from real_nav.protocol import ACTION, GATE, INTENT, PANEL, packet, HEARTBEAT
+from real_nav.guard import ImuWatch
+from ros_frames import stationary_imu
 from room import ROOT, V
 
 
-@pytest.mark.parametrize("missing", ["intent", "panel"])
+@pytest.mark.parametrize("missing", ["intent", "panel", "imu"])
 def test_independent_output_process(missing):
     if os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST" or not (
         150 <= int(os.environ.get("ROS_DOMAIN_ID", -1)) <= 193
@@ -30,6 +32,7 @@ def test_independent_output_process(missing):
     action = n.create_publisher(String, ACTION, 5)
     panel = n.create_publisher(String, PANEL, 1)
     intent = n.create_publisher(String, INTENT, 1)
+    imu = stationary_imu(n, time.time)
     statuses = []
     commands = []
     n.create_subscription(Twist, sink, lambda v: commands.append((time.monotonic(), v)), 20)
@@ -56,6 +59,8 @@ def test_independent_output_process(missing):
                 "--ros-args",
                 "-r",
                 "/cmd_vel:=" + sink,
+                "-r",
+                "/livox/imu:=/ci/imu",
                 "-p",
                 "drive:=true",
                 "-p",
@@ -87,18 +92,25 @@ def test_independent_output_process(missing):
             send("intent")
             pump(0.045)
         assert commands and commands[-1][1].linear.x > 0.0, statuses[-2:]
-        # Timestamp the last allowed update. Keep the other stream active to
-        # test the two independent expiry conditions, including ROS delivery.
+        # Keep the other two streams active. Measure the first zero delivered
+        # by the real output process, including ROS delivery and timer phase.
         begin = time.monotonic()
-        send(missing)
+        if missing == "imu":
+            imu.cancel()
+        else:
+            send(missing)
         first = len(commands)
-        limit = HEARTBEAT if missing == "panel" else V.frame_timeout
+        limit = {"panel": HEARTBEAT, "intent": V.frame_timeout, "imu": ImuWatch.timeout}[missing]
         while time.monotonic() - begin < limit + 0.24:
-            send("intent" if missing == "panel" else "panel")
+            for topic in ("intent", "panel"):
+                if missing != topic:
+                    send(topic)
             pump(0.045)
         zeros = [t for t, v in commands[first:] if v == Twist()]
         assert zeros and limit - 0.04 <= zeros[0] - begin < limit + 0.135, statuses[-3:]
         assert statuses[-1]["blocked"] == token and not statuses[-1]["token"]
+        if missing == "imu":
+            imu.reset()
         for _ in range(6):
             send("panel")
             send("intent")

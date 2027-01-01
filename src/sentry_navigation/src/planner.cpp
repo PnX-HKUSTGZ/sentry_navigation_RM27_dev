@@ -955,12 +955,14 @@ bool Planner::chordClear(int i,const V2& a,const V2& b,Footprint body,bool depar
   return true;
 }
 
-double Planner::lineCost(const V2& a,const V2& b,Footprint body,bool departing) const {
+double Planner::lineCost(const V2& a,const V2& b,Footprint body,bool departing,Layer layer) const {
   const auto& w=world_;
+  const auto usable=[&](int i){return layer==Layer::live?open(i):standable(i);};
+  const auto cost=[&](int i){return walkCost(i)+(layer==Layer::live?extra_[i]:0.f);};
   const double extent=body.extent;
   int current=w.cell(a);
   const int target=w.cell(b);
-  if(!open(current) || !open(target)) return inf;
+  if(!usable(current) || !usable(target)) return inf;
   const V2 lo=a.cwiseMin(b)-w.origin,hi=a.cwiseMax(b)-w.origin;
   if(lo.minCoeff()<extent || hi.x()>w.res*w.w-extent || hi.y()>w.res*w.h-extent) return inf;
   // Exact grid traversal. Fixed-distance point samples can jump over a
@@ -980,18 +982,18 @@ double Planner::lineCost(const V2& a,const V2& b,Footprint body,bool departing) 
     if(boundary_[current]!=boundary_[current+1] &&
        !chordClear(current,a+last*(b-a),a+next*(b-a),body,departing)) return inf;
     departing=false;
-    total+=(next-last)*(walkCost(current)+extra_[current]);
+    total+=(next-last)*cost(current);
     last=next;
     if(std::abs(tx-ty)<1.e-10){
-      if(!open(w.index(x+sx,y)) || !open(w.index(x,y+sy))) return inf;
+      if(!usable(w.index(x+sx,y)) || !usable(w.index(x,y+sy))) return inf;
       x+=sx;y+=sy;
     } else if(tx<ty) x+=sx;
     else y+=sy;
     current=w.index(x,y);
-    if(!open(current)) return inf;
+    if(!usable(current)) return inf;
   }
   if(boundary_[target]!=boundary_[target+1] && !chordClear(target,a+last*(b-a),b,body,departing)) return inf;
-  return length*(total+(1.-last)*(walkCost(target)+extra_[target]));
+  return length*(total+(1.-last)*cost(target));
 }
 bool Planner::segment(const V2& a,const V2& b) const {return std::isfinite(lineCost(a,b));}
 bool Planner::fixedHeading(const V2& a,const V2& b,double yaw) const {
@@ -999,6 +1001,17 @@ bool Planner::fixedHeading(const V2& a,const V2& b,double yaw) const {
 }
 bool Planner::spinSegment(const V2& a,const V2& b) const {
   return a.allFinite() && b.allFinite() && std::isfinite(lineCost(a,b,turning));
+}
+bool Planner::backoffSweep(const V2& p,const V2& v,const V2& command) const {
+  // A discretionary back-off can begin in a cell reserved for another
+  // vehicle. Check the spinning hull against terrain, including inertia.
+  // The live obstacle, visibility and braking vetoes remain independent.
+  if(!p.allFinite() || !v.allFinite() || !command.allFinite()) return false;
+  const V2 coast=p+.16*v,end=coast+.37*command;
+  const auto clear=[&](const V2& a,const V2& b){
+    return std::isfinite(lineCost(a,b,turning,false,Layer::terrain));
+  };
+  return clear(p,coast) && clear(coast,end) && clear(p,end);
 }
 bool Planner::laneCapture(const V2& from,const V2& to,double error,double rate) const {
   if(!from.allFinite() || !to.allFinite() || !std::isfinite(error+rate)) return false;
@@ -1351,18 +1364,36 @@ V2 Planner::yieldVelocity(const V2& from,const V2& previous,
 }
 
 V2 Planner::escape(const V2& from,const V2& goal,const std::vector<Track>& tracks,double t,
-                   const std::function<bool(const V2&)>& allowed) const {
+                   const std::function<bool(const V2&)>& allowed,double speed,const V2& velocity) const {
   // A predicted obstacle can cover the start after braking. Do not carve a
   // hole in the cost map. Permit only a short withdrawal that gains clearance
   // from every overlapping obstacle, including its predicted displacement.
   if(tracks.empty() || !standable(from) || world_.clear(from)<kRadius+.02) return V2::Zero();
+  // A recently measured parked face can start to close before a stable
+  // velocity track exists. Test its guarded exit at the actual requested
+  // speed. Never reuse a slow rollout to approve a faster command.
+  if(!std::isfinite(speed) || speed<=0.) return V2::Zero();
+  const bool guarded=speed!=.42;
+  const auto footprint=[&](const V2& end){
+    return std::isfinite(lineCost(from,end,turning,false,Layer::terrain));
+  };
+  if(guarded) {
+    if(!cfg_.field_grade || !allowed || tracks.size()!=1 || !velocity.allFinite() ||
+       !from.allFinite() || !goal.allFinite() || velocity.norm()>.92) return V2::Zero();
+    const auto& o=tracks.front();
+    if(o.id<=0 || o.hits<8 || o.unseen || o.split_axis>=0 || !o.p.allFinite() ||
+       !o.v.allFinite() || !(o.radius>=.30 && o.radius<=.62) ||
+       !(t>=o.stamp && t-o.stamp<=.42) || !footprint(from+.16*velocity)) return V2::Zero();
+    speed=std::min({speed,cfg_.speed,1.06});
+    if(!(speed>0.)) return V2::Zero();
+  }
   V2 choice=V2::Zero();
   double best=std::numeric_limits<double>::infinity();
   for(int i=0;i<36;++i){
     const double a=i*(2*kPi/36.);
     const V2 u(std::cos(a),std::sin(a));
     if(std::any_of(tracks.begin(),tracks.end(),[&](const auto& o){
-         return entersLane(o,from,u,V2::Zero(),t);
+         return entersLane(o,from,u,velocity,t);
        })) continue;
     for(int j=1;j<=20;++j){
       const double d=j*.04;
@@ -1371,7 +1402,7 @@ V2 Planner::escape(const V2& from,const V2& goal,const std::vector<Track>& track
       bool unsafe=false, escaped=true;
       for(const auto& o:tracks){
         const double radius=kRadius+o.radius+.12;
-        const V2 obstacle=o.position(t+std::min(.75,d/.42));
+        const V2 obstacle=o.position(t+std::min(.75,d/speed));
         const double before=(from-obstacle).norm();
         const double after=(p-obstacle).norm();
         if(after<std::min(radius,before+.23*d)){unsafe=true;break;}
@@ -1379,8 +1410,15 @@ V2 Planner::escape(const V2& from,const V2& goal,const std::vector<Track>& track
       }
       if(unsafe) break;
       if(!escaped || !open(world_.cell(p))) continue;
+      // The live costmap deliberately marks the start as occupied.
+      // Requiring a live route out of that cell here would veto every
+      // guarded withdrawal. Use the exact rotating hull against terrain,
+      // together with the increasing separation test above, the live
+      // endpoint and the caller's exposure and full braking rollout.
+      // Never clear a cell or reuse this chord for route planning.
+      if(guarded && (!footprint(p) || !footprint(from+.16*velocity+.37*speed*u))) break;
       const double cost=d+.48*(goal-p).norm()-.12*std::min(1.,world_.clear(p));
-      if(cost<best && (!allowed || allowed(.42*u))){best=cost;choice=.42*u;}
+      if(cost<best && (!allowed || allowed(speed*u))){best=cost;choice=speed*u;}
       break;
     }
   }
@@ -1835,10 +1873,63 @@ Plan Planner::crossingStep(const V2& p,const V2& end,const V2& goal,
   return leg;
 }
 
+bool ReversingLane::separates(const V2& from,const V2& goal,double t) const {
+  const double length=(b-a).norm();
+  if(!(stamp>=0. && t>=stamp && t-stamp<=Track::return_time &&
+       length>=.82 && length<=2.35) || !from.allFinite() || !goal.allFinite()) return false;
+  const V2 axis=(b-a)/length,n=normal(axis),mid=.5*(a+b);
+  const double across=n.dot(goal-mid),start=std::copysign(1.,across)*n.dot(from-mid);
+  // The near-goal and shared-lane cases still belong to the ordinary
+  // crossing and parking logic. Release as soon as we are across.
+  return std::abs(across)>=1.55 && std::abs(across)<=3.25 && start<=.05 && start>=-4.85 &&
+         std::abs(axis.dot(goal-mid))<.5*length+.36 &&
+         std::abs(axis.dot(from-mid))<.5*length+2.65;
+}
+
 Plan Planner::plan(const V2& start_pose,const V2& destination,const std::vector<Track>& tracks,double t,
-                   int avoid_gate,double start_yaw,double goal_yaw,double elapsed_s) {
+                   int avoid_gate,double start_yaw,double goal_yaw,double elapsed_s,
+                   const ReversingLane* lane) {
   obstacles(start_pose,destination,tracks,t);
-  return search(start_pose,destination,tracks,t,avoid_gate,start_yaw,goal_yaw,elapsed_s);
+  const auto route=[&]{return search(start_pose,destination,tracks,t,avoid_gate,start_yaw,goal_yaw,elapsed_s);};
+  auto ordinary=route();
+  if(!lane || !cfg_.field_grade || !cfg_.prefer_level || cfg_.shortest || !cfg_.sweep ||
+     !ordinary.valid() || ordinary.crossing || ordinary.approach || ordinary.departure ||
+     !lane->separates(start_pose,destination,t)) return ordinary;
+  const auto& w=world_;
+  const int start=w.cell(start_pose);
+  if(start<0 || w.cell(lane->a)<0 || w.cell(lane->b)<0) return ordinary;
+  const auto level=[&](const V2& point){
+    const int i=w.cell(point);
+    return i>=0 && w.terrain[i].slope<.075 && std::abs(w.terrain[i].z-w.terrain[start].z)<.032;
+  };
+  if(!level(start_pose) || !level(destination) || !level(lane->a) || !level(lane->b)) return ordinary;
+  // Resolve an oscillating route choice using a finite cost per metre
+  // close to the measured span. Keep every negative cell blocked, the
+  // full live vehicle cost, and the normal temporal yielding check.
+  const V2 span=lane->b-lane->a;
+  const double inv=1./span.squaredNorm();
+  constexpr double outer=kRadius+.48+.42;
+  const V2 border=V2::Constant(outer);
+  const V2 first=(lane->a.cwiseMin(lane->b)-border-w.origin)/w.res;
+  const V2 last=(lane->a.cwiseMax(lane->b)+border-w.origin)/w.res;
+  dynamic_cost_=true;
+  for(int y=std::max(0,int(first.y()));y<=std::min(w.h-1,int(last.y()));++y)
+    for(int x=std::max(0,int(first.x()));x<=std::min(w.w-1,int(last.x()));++x){
+      const int i=x+y*w.w;
+      if(extra_[i]<0) continue;
+      const V2 d=w.center(i)-lane->a;
+      const double gap=(d-std::clamp(d.dot(span)*inv,0.,1.)*span).norm();
+      extra_[i]=std::max(extra_[i],float(std::min(1.05,(outer-gap)*3.7)));
+    }
+  auto around=route();
+  obstacles(start_pose,destination,tracks,t);
+  if(!around.valid() || around.crossing || around.approach || around.departure || around.yielding ||
+     around.estimate>ordinary.estimate+2.10 ||
+     !std::all_of(around.points.begin(),around.points.end(),[&](const auto& a){return level(a.p);}))
+    return ordinary;
+  around.around_lane=true;
+  around.expanded+=ordinary.expanded;
+  return around;
 }
 
 Plan Planner::search(const V2& start_pose,const V2& destination,const std::vector<Track>& tracks,double t,

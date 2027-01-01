@@ -1,0 +1,1141 @@
+{
+  "label": "V316",
+  "commit": "3f09808b01a88ae86ba3a3af784124d24a3cb3db",
+  "sim_revision": "f7d555492f8ce8ae5d7963ad03563ee085dde8f4",
+  "protocol_sha256": "9034c4191dc1f27d53d0621748ebbe323f1ffa72833ec90cc274969a189a7f05",
+  "config_sha256": "f213b7f46577fae8f5fd25070f01de9022ab7efa6a94eb9e7ba914cd5b31ddcf",
+  "binaries": {
+    "sentry_node": "1dda345dde21bde36a6505c6c789fed52db1011d3f64cd4359a9115886d4cd84",
+    "sentry_sensor_model": "3ba9b6b8b799b4b0b0f03fae0f5ca54e7007ed65b4b9661ec209b3459313a495",
+    "sentry_drive_delay": "c177c2a2c04abf04f1496c84c10d8e7ddaa6f149a109635458e2e13252971af5",
+    "sentry_joint_recorder": "7fbfcdbffe9c404dfb823f24b4c40b5e07b149439b6427df754afe9f548e14da"
+  },
+  "batches": {
+    "hold316": [
+      {
+        "seed": 4341,
+        "run": "20261231T164342-six_gate-b904/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "52cacb62b61442008e314ddab61a985914ef93713214c363d0eaa1d2748b71e1",
+        "observer_sha256": "d2a0c924b0a80bb990ab3df7af3083222ed256025af26dfb8815706259546e86",
+        "map_name": "learned-transfer-5qtzsu_5",
+        "map_sha256": "2c3701676aa56255658e9a6e09f3acc77066236e31bd594571f8d75c7b204278",
+        "backend": "cuda",
+        "full_verified": true,
+        "failure": "",
+        "goals": 13,
+        "reached": 13,
+        "passed": 13,
+        "timeout": 0,
+        "not_run": 0,
+        "passages": [
+          5,
+          3,
+          0,
+          4,
+          2,
+          0,
+          1,
+          5
+        ],
+        "elapsed_s": 181.885,
+        "longest_leg": "north_west",
+        "longest_leg_s": 22.38,
+        "xy_rmse_cm": 1.30907,
+        "initial_xy_cm": 1.092947,
+        "yaw_rmse_deg": 0.122822,
+        "max_endpoint_cm": 2.72447,
+        "north_west_s": 22.38,
+        "min_vehicle_gap_cm": 18.933428,
+        "overlap_samples": 0.0,
+        "min_roof_mm": 5.489876,
+        "min_side_mm": 86.369305,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 14.0,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.242527,
+        "peak_mib": 270.96875,
+        "scan_p95_ms": 3.015694,
+        "deskew_p95_ms": 0.511456,
+        "contacts": [],
+        "credited_passages": [
+          5,
+          3,
+          0,
+          4,
+          2,
+          0,
+          1,
+          5
+        ],
+        "circuit_passed": true,
+        "missing_gates": []
+      },
+      {
+        "seed": 4342,
+        "run": "20261231T164343-six_gate-e3ba/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "84ec9601e97d1f7fff78a5c7696e0af7a30024bca9acd6438c33776d09f4b54d",
+        "observer_sha256": "83d6c193cd18b14cf1d720aed7e4bd3367f3777902e67e3a35a880d07fde644c",
+        "map_name": "learned-transfer-90q64_0r",
+        "map_sha256": "5d1975391749a604bc367ad714878ab5631002aa1e0fa9d5a81e0948389e1d6c",
+        "backend": "cuda",
+        "full_verified": false,
+        "failure": "",
+        "goals": 13,
+        "reached": 5,
+        "passed": 5,
+        "timeout": 1,
+        "not_run": 7,
+        "passages": [
+          5,
+          3,
+          0,
+          4
+        ],
+        "elapsed_s": 89.166,
+        "longest_leg": "north_west",
+        "longest_leg_s": 25.0,
+        "xy_rmse_cm": 1.540293,
+        "initial_xy_cm": 0.974166,
+        "yaw_rmse_deg": 0.139059,
+        "max_endpoint_cm": 3.376918,
+        "north_west_s": 25.0,
+        "min_vehicle_gap_cm": -3.789814,
+        "overlap_samples": 17.0,
+        "min_roof_mm": 6.477833,
+        "min_side_mm": 88.049091,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 4.3,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.242375,
+        "peak_mib": 270.6875,
+        "scan_p95_ms": 3.063404,
+        "deskew_p95_ms": 0.456155,
+        "contacts": [
+          {
+            "actor": 0,
+            "first_s": 6.364,
+            "action": "action",
+            "samples": 17,
+            "previous_goal": null,
+            "elapsed_from_result_s": null,
+            "until_dispatch_s": 8.416,
+            "worst_s": 6.484,
+            "gap_m": -0.037898138617205035
+          }
+        ],
+        "timeout_target": "north_west",
+        "timeout_distance_cm": 1.2851,
+        "credited_passages": [
+          5,
+          3,
+          0
+        ],
+        "circuit_passed": false,
+        "missing_gates": [
+          1,
+          2,
+          4
+        ]
+      },
+      {
+        "seed": 4343,
+        "run": "20261231T164344-six_gate-9389/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "79112a492b050026b373f0f2a972204f664729201058b27155da5b043a200f6e",
+        "observer_sha256": "d900d4c121d2a7545d3c1b5cdd582c822a68bba193b97eb1a25c6dc2fed8f6ad",
+        "map_name": "learned-transfer-07bl2gvb",
+        "map_sha256": "3e17004e87e63a7bd0c956c37aca6ac3b2f9e444e65af81120fe6694db0ada72",
+        "backend": "cuda",
+        "full_verified": true,
+        "failure": "",
+        "goals": 13,
+        "reached": 13,
+        "passed": 13,
+        "timeout": 0,
+        "not_run": 0,
+        "passages": [
+          5,
+          3,
+          0,
+          4,
+          2,
+          0,
+          1,
+          5
+        ],
+        "elapsed_s": 181.541,
+        "longest_leg": "north_west",
+        "longest_leg_s": 24.681,
+        "xy_rmse_cm": 1.381201,
+        "initial_xy_cm": 1.15686,
+        "yaw_rmse_deg": 0.097683,
+        "max_endpoint_cm": 3.068545,
+        "north_west_s": 24.681,
+        "min_vehicle_gap_cm": 18.899425,
+        "overlap_samples": 0.0,
+        "min_roof_mm": 6.46947,
+        "min_side_mm": 79.535374,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 11.339,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.242492,
+        "peak_mib": 270.703125,
+        "scan_p95_ms": 3.08753,
+        "deskew_p95_ms": 0.50497,
+        "contacts": [],
+        "credited_passages": [
+          5,
+          3,
+          0,
+          4,
+          2,
+          0,
+          1,
+          5
+        ],
+        "circuit_passed": true,
+        "missing_gates": []
+      },
+      {
+        "seed": 4641,
+        "run": "20261231T164612-six_gate-5202/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "774356c942796a83eedd5615f3862b8936073a757c2a16bfe582ff8b0b15e4be",
+        "observer_sha256": "df7415bab6415a4edd16e1e6f41531fac3b6e3b7182f21e6e33cb03bc4b73e60",
+        "map_name": "learned-transfer-5qtzsu_5",
+        "map_sha256": "2c3701676aa56255658e9a6e09f3acc77066236e31bd594571f8d75c7b204278",
+        "backend": "cuda",
+        "full_verified": false,
+        "failure": "",
+        "goals": 13,
+        "reached": 5,
+        "passed": 5,
+        "timeout": 1,
+        "not_run": 7,
+        "passages": [
+          5,
+          3,
+          0,
+          4
+        ],
+        "elapsed_s": 89.729,
+        "longest_leg": "north_west",
+        "longest_leg_s": 25.0,
+        "xy_rmse_cm": 1.545248,
+        "initial_xy_cm": 0.982544,
+        "yaw_rmse_deg": 0.133748,
+        "max_endpoint_cm": 2.304994,
+        "north_west_s": 25.0,
+        "min_vehicle_gap_cm": -3.234807,
+        "overlap_samples": 42.0,
+        "min_roof_mm": 5.604617,
+        "min_side_mm": 86.689707,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 4.519,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.254139,
+        "peak_mib": 270.816406,
+        "scan_p95_ms": 3.272554,
+        "deskew_p95_ms": 0.528396,
+        "contacts": [
+          {
+            "actor": 3,
+            "first_s": 90.731,
+            "action": "action",
+            "samples": 42,
+            "previous_goal": "centre_west",
+            "elapsed_from_result_s": 20.471,
+            "until_dispatch_s": null,
+            "worst_s": 90.831,
+            "gap_m": -0.03234807437052645
+          }
+        ],
+        "timeout_target": "north_west",
+        "timeout_distance_cm": 14.7863,
+        "credited_passages": [
+          5,
+          3,
+          0
+        ],
+        "circuit_passed": false,
+        "missing_gates": [
+          1,
+          2,
+          4
+        ]
+      },
+      {
+        "seed": 4642,
+        "run": "20261231T164826-six_gate-3e76/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "e5fa58126ec78ff83d1a3de854171a6019acddd1ebde40ad678c8715aeac06cb",
+        "observer_sha256": "d1aa260c08817cdf5815b8ee8364a3767cddecaf8b310383e6a339dd53a1a2c8",
+        "map_name": "learned-transfer-90q64_0r",
+        "map_sha256": "5d1975391749a604bc367ad714878ab5631002aa1e0fa9d5a81e0948389e1d6c",
+        "backend": "cuda",
+        "full_verified": true,
+        "failure": "",
+        "goals": 13,
+        "reached": 13,
+        "passed": 13,
+        "timeout": 0,
+        "not_run": 0,
+        "passages": [
+          5,
+          3,
+          0,
+          4,
+          2,
+          0,
+          1,
+          5
+        ],
+        "elapsed_s": 181.966,
+        "longest_leg": "north_west",
+        "longest_leg_s": 24.56,
+        "xy_rmse_cm": 1.370368,
+        "initial_xy_cm": 1.057858,
+        "yaw_rmse_deg": 0.132335,
+        "max_endpoint_cm": 2.997007,
+        "north_west_s": 24.56,
+        "min_vehicle_gap_cm": 18.626651,
+        "overlap_samples": 0.0,
+        "min_roof_mm": 6.465832,
+        "min_side_mm": 82.368494,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 15.6,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.177357,
+        "peak_mib": 271.128906,
+        "scan_p95_ms": 2.640011,
+        "deskew_p95_ms": 0.424734,
+        "contacts": [],
+        "credited_passages": [
+          5,
+          3,
+          0,
+          4,
+          2,
+          0,
+          1,
+          5
+        ],
+        "circuit_passed": true,
+        "missing_gates": []
+      },
+      {
+        "seed": 4643,
+        "run": "20261231T164827-six_gate-9152/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "76662d41ef528757be8441a31d2b569b9b678a1a1097eced5c732a1045a40533",
+        "observer_sha256": "9fef861bf7b0244a6a2e6a7c719b8b826e94914ff91cb427d5c7ef264137c87d",
+        "map_name": "learned-transfer-07bl2gvb",
+        "map_sha256": "3e17004e87e63a7bd0c956c37aca6ac3b2f9e444e65af81120fe6694db0ada72",
+        "backend": "cuda",
+        "full_verified": false,
+        "failure": "",
+        "goals": 13,
+        "reached": 5,
+        "passed": 5,
+        "timeout": 1,
+        "not_run": 7,
+        "passages": [
+          5,
+          3,
+          0,
+          4
+        ],
+        "elapsed_s": 89.342,
+        "longest_leg": "north_west",
+        "longest_leg_s": 25.0,
+        "xy_rmse_cm": 1.593616,
+        "initial_xy_cm": 1.003751,
+        "yaw_rmse_deg": 0.113976,
+        "max_endpoint_cm": 2.145744,
+        "north_west_s": 25.0,
+        "min_vehicle_gap_cm": 27.541728,
+        "overlap_samples": 0.0,
+        "min_roof_mm": 5.850729,
+        "min_side_mm": 80.986685,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 4.54,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.208406,
+        "peak_mib": 270.59375,
+        "scan_p95_ms": 2.686781,
+        "deskew_p95_ms": 0.448726,
+        "contacts": [],
+        "timeout_target": "north_west",
+        "timeout_distance_cm": 2.2008,
+        "credited_passages": [
+          5,
+          3,
+          0
+        ],
+        "circuit_passed": false,
+        "missing_gates": [
+          1,
+          2,
+          4
+        ]
+      }
+    ],
+    "check316": [
+      {
+        "seed": 5341,
+        "run": "20261231T174323-six_gate-6605/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "4e94aec6179790b38696f59c647127a1a9b56c882fc12583ed97a9f51f79fcee",
+        "observer_sha256": "f6e0a7ea85ed8d438e226cec4c45e4206853fea7f75d1aa6dfa9e1eb0db92b18",
+        "map_name": "learned-transfer-90q64_0r",
+        "map_sha256": "5d1975391749a604bc367ad714878ab5631002aa1e0fa9d5a81e0948389e1d6c",
+        "backend": "cuda",
+        "full_verified": false,
+        "failure": "",
+        "goals": 13,
+        "reached": 5,
+        "passed": 5,
+        "timeout": 1,
+        "not_run": 7,
+        "passages": [
+          5,
+          3,
+          0,
+          4
+        ],
+        "elapsed_s": 88.28,
+        "longest_leg": "north_west",
+        "longest_leg_s": 25.0,
+        "xy_rmse_cm": 1.539245,
+        "initial_xy_cm": 1.114268,
+        "yaw_rmse_deg": 0.144868,
+        "max_endpoint_cm": 3.46689,
+        "north_west_s": 25.0,
+        "min_vehicle_gap_cm": 47.05273,
+        "overlap_samples": 0.0,
+        "min_roof_mm": 6.453406,
+        "min_side_mm": 87.810914,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 2.92,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.249299,
+        "peak_mib": 270.605469,
+        "scan_p95_ms": 3.150899,
+        "deskew_p95_ms": 0.478587,
+        "contacts": [],
+        "timeout_target": "north_west",
+        "timeout_distance_cm": 21.6065,
+        "credited_passages": [
+          5,
+          3,
+          0
+        ],
+        "circuit_passed": false,
+        "missing_gates": [
+          1,
+          2,
+          4
+        ]
+      },
+      {
+        "seed": 5342,
+        "run": "20261231T174325-six_gate-6045/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "45f46bdc2325fa71104d8d548e051e3e86ce62c2e3fbc6e9ae4f50b481bf21f2",
+        "observer_sha256": "fca3571cfaf547f602444c82b6fe93929a8fa469b36039f91bae79671ed28c71",
+        "map_name": "learned-transfer-07bl2gvb",
+        "map_sha256": "3e17004e87e63a7bd0c956c37aca6ac3b2f9e444e65af81120fe6694db0ada72",
+        "backend": "cuda",
+        "full_verified": false,
+        "failure": "",
+        "goals": 13,
+        "reached": 5,
+        "passed": 5,
+        "timeout": 1,
+        "not_run": 7,
+        "passages": [
+          5,
+          3,
+          0,
+          4
+        ],
+        "elapsed_s": 89.75,
+        "longest_leg": "north_west",
+        "longest_leg_s": 25.0,
+        "xy_rmse_cm": 1.590868,
+        "initial_xy_cm": 0.969954,
+        "yaw_rmse_deg": 0.11507,
+        "max_endpoint_cm": 2.671787,
+        "north_west_s": 25.0,
+        "min_vehicle_gap_cm": 28.918476,
+        "overlap_samples": 0.0,
+        "min_roof_mm": 5.482747,
+        "min_side_mm": 86.127703,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 4.821,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.248782,
+        "peak_mib": 271.007812,
+        "scan_p95_ms": 3.240255,
+        "deskew_p95_ms": 0.463338,
+        "contacts": [],
+        "timeout_target": "north_west",
+        "timeout_distance_cm": 1.3312,
+        "credited_passages": [
+          5,
+          3,
+          0
+        ],
+        "circuit_passed": false,
+        "missing_gates": [
+          1,
+          2,
+          4
+        ]
+      },
+      {
+        "seed": 5343,
+        "run": "20261231T174325-six_gate-e666/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "f65fbfdc5e321e3981ae7fe35865dd71d131d87595f0058a40203d85cef7ef86",
+        "observer_sha256": "fc1263f4782dbcc2614ecd9d3d335cbfb9c2c8ebbef104053382f2c5320cb1aa",
+        "map_name": "learned-transfer-5qtzsu_5",
+        "map_sha256": "2c3701676aa56255658e9a6e09f3acc77066236e31bd594571f8d75c7b204278",
+        "backend": "cuda",
+        "full_verified": false,
+        "failure": "",
+        "goals": 13,
+        "reached": 5,
+        "passed": 5,
+        "timeout": 1,
+        "not_run": 7,
+        "passages": [
+          5,
+          3,
+          0,
+          4
+        ],
+        "elapsed_s": 88.744,
+        "longest_leg": "north_west",
+        "longest_leg_s": 25.0,
+        "xy_rmse_cm": 1.509197,
+        "initial_xy_cm": 1.238133,
+        "yaw_rmse_deg": 0.131682,
+        "max_endpoint_cm": 2.265948,
+        "north_west_s": 25.0,
+        "min_vehicle_gap_cm": 31.201076,
+        "overlap_samples": 0.0,
+        "min_roof_mm": 5.522608,
+        "min_side_mm": 76.588502,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 5.0,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.242455,
+        "peak_mib": 270.679688,
+        "scan_p95_ms": 3.258067,
+        "deskew_p95_ms": 0.475229,
+        "contacts": [],
+        "timeout_target": "north_west",
+        "timeout_distance_cm": 2.3815,
+        "credited_passages": [
+          5,
+          3,
+          0
+        ],
+        "circuit_passed": false,
+        "missing_gates": [
+          1,
+          2,
+          4
+        ]
+      },
+      {
+        "seed": 5641,
+        "run": "20261231T174549-six_gate-0c75/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "16643a3467988094f1974903b3e9751c104b64caa4507c6b613e4773b3b3b370",
+        "observer_sha256": "5300249e8941869f5f2ae8f1286d8a9f8fce9eaf863ae9fcc5a1183b3b76d340",
+        "map_name": "learned-transfer-07bl2gvb",
+        "map_sha256": "3e17004e87e63a7bd0c956c37aca6ac3b2f9e444e65af81120fe6694db0ada72",
+        "backend": "cuda",
+        "full_verified": false,
+        "failure": "",
+        "goals": 13,
+        "reached": 5,
+        "passed": 5,
+        "timeout": 1,
+        "not_run": 7,
+        "passages": [
+          5,
+          3,
+          0,
+          4
+        ],
+        "elapsed_s": 91.35,
+        "longest_leg": "north_west",
+        "longest_leg_s": 25.0,
+        "xy_rmse_cm": 1.595743,
+        "initial_xy_cm": 0.988361,
+        "yaw_rmse_deg": 0.107565,
+        "max_endpoint_cm": 2.419076,
+        "north_west_s": 25.0,
+        "min_vehicle_gap_cm": 23.293151,
+        "overlap_samples": 0.0,
+        "min_roof_mm": 6.473839,
+        "min_side_mm": 78.271908,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 4.62,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.222494,
+        "peak_mib": 270.84375,
+        "scan_p95_ms": 2.768735,
+        "deskew_p95_ms": 0.49845,
+        "contacts": [],
+        "timeout_target": "north_west",
+        "timeout_distance_cm": 2.2473,
+        "credited_passages": [
+          5,
+          3,
+          0
+        ],
+        "circuit_passed": false,
+        "missing_gates": [
+          1,
+          2,
+          4
+        ]
+      },
+      {
+        "seed": 5642,
+        "run": "20261231T174552-six_gate-ccfd/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "3508b6bfd075cfbf5376c5655fc701e3eafe1758c1ae497a9ce1ac1b7a6b802d",
+        "observer_sha256": "f99efdbdabadc3fb220ab629dd399dcc84a7de5bbdc82a9b5128d0aeebf02d49",
+        "map_name": "learned-transfer-5qtzsu_5",
+        "map_sha256": "2c3701676aa56255658e9a6e09f3acc77066236e31bd594571f8d75c7b204278",
+        "backend": "cuda",
+        "full_verified": true,
+        "failure": "",
+        "goals": 13,
+        "reached": 13,
+        "passed": 13,
+        "timeout": 0,
+        "not_run": 0,
+        "passages": [
+          5,
+          3,
+          0,
+          4,
+          2,
+          0,
+          1,
+          5
+        ],
+        "elapsed_s": 181.971,
+        "longest_leg": "north_west",
+        "longest_leg_s": 22.96,
+        "xy_rmse_cm": 1.309912,
+        "initial_xy_cm": 0.97182,
+        "yaw_rmse_deg": 0.122865,
+        "max_endpoint_cm": 3.12716,
+        "north_west_s": 22.96,
+        "min_vehicle_gap_cm": 18.500017,
+        "overlap_samples": 0.0,
+        "min_roof_mm": 5.488985,
+        "min_side_mm": 85.281973,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 14.017,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.185507,
+        "peak_mib": 270.773438,
+        "scan_p95_ms": 2.745414,
+        "deskew_p95_ms": 0.428453,
+        "contacts": [],
+        "credited_passages": [
+          5,
+          3,
+          0,
+          4,
+          2,
+          0,
+          1,
+          5
+        ],
+        "circuit_passed": true,
+        "missing_gates": []
+      },
+      {
+        "seed": 5643,
+        "run": "20261231T174552-six_gate-91ab/01",
+        "course": "six_gate",
+        "actor": "field_traffic",
+        "profile": "driver",
+        "real_trace": "normal",
+        "trial_sha256": "63a3178cd7971e8172bff9a1bdd035b09304452fb9fc95cdce24ab1882516adf",
+        "observer_sha256": "76c65e6fffaafef9d75bb08d01ade9ced544c4e0ebf68e107e08bd5da14391a2",
+        "map_name": "learned-transfer-90q64_0r",
+        "map_sha256": "5d1975391749a604bc367ad714878ab5631002aa1e0fa9d5a81e0948389e1d6c",
+        "backend": "cuda",
+        "full_verified": false,
+        "failure": "",
+        "goals": 13,
+        "reached": 5,
+        "passed": 5,
+        "timeout": 1,
+        "not_run": 7,
+        "passages": [
+          5,
+          3,
+          0,
+          4
+        ],
+        "elapsed_s": 89.768,
+        "longest_leg": "north_west",
+        "longest_leg_s": 25.0,
+        "xy_rmse_cm": 1.539371,
+        "initial_xy_cm": 1.041594,
+        "yaw_rmse_deg": 0.144085,
+        "max_endpoint_cm": 2.256888,
+        "north_west_s": 25.0,
+        "min_vehicle_gap_cm": 7.625606,
+        "overlap_samples": 0.0,
+        "min_roof_mm": 5.520034,
+        "min_side_mm": 87.72464,
+        "drive_valid": true,
+        "field_valid": true,
+        "time_settle_s": 4.799,
+        "drive_dropped_motion": 0.0,
+        "drive_dropped_stop": 0.0,
+        "model_overload": 0.0,
+        "cpu_s_per_sim_s": 0.225231,
+        "peak_mib": 270.613281,
+        "scan_p95_ms": 2.775465,
+        "deskew_p95_ms": 0.500578,
+        "contacts": [],
+        "timeout_target": "north_west",
+        "timeout_distance_cm": 34.5407,
+        "credited_passages": [
+          5,
+          3,
+          0
+        ],
+        "circuit_passed": false,
+        "missing_gates": [
+          1,
+          2,
+          4
+        ],
+        "corridor_audit": {
+          "unconfirmed_passages": [
+            {
+              "name": "north_west",
+              "gate": 4,
+              "forecast_warnings": 1,
+              "encoder_excursions": 0,
+              "roof_min_m": 0.005520034,
+              "side_min_m": 0.090442887,
+              "front_confirmed": true,
+              "corridor_confirmed": false,
+              "cad_corridor_passed": true
+            }
+          ],
+          "status_sha256": "f54fc1ab00835e39f0abe1dbfb2e08c280e91fecbb42211e19a3903c27caebd4",
+          "interlock_samples": [
+            {
+              "t": 78.66,
+              "cmd": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "description": "RMUC2027 six_gate, five scripted vehicles. All trials count, including those stopped on the first failure.",
+  "protocol": {
+    "leg_timeout_s": 25,
+    "handoff_s": 0.8,
+    "last_window_s": 0.3,
+    "stop_mps": 0.05,
+    "drive_delay_ms": 16,
+    "estimate_ms": 15
+  },
+  "selection": {
+    "first_attempt_only": true,
+    "plan_utc": "2026-12-31T14:58Z",
+    "reference": "V258 vs V316, preselected additional sets",
+    "cases": {
+      "hold": "laps258 + 4000",
+      "check": "fresh258 + 3000"
+    },
+    "parallel_jobs": 3
+  },
+  "deadline_review": {
+    "batches": [
+      "hold316",
+      "check316"
+    ],
+    "description": "Last pre-cancellation samples, compared with the later scored endpoint. Post-run analysis only.",
+    "results": [
+      {
+        "batch": "hold316",
+        "run": "20261231T164343-six_gate-e3ba/01",
+        "seed": 4342,
+        "trial_sha256": "84ec9601e97d1f7fff78a5c7696e0af7a30024bca9acd6438c33776d09f4b54d",
+        "status_sha256": "4c13933a2576fc61147a3d2f76decc10a9ab910aedb45bb1a86b8667f8ab6619",
+        "trace_sha256": "34cf0ece092f3f7a0075828bff2e6da1749bd0158ff6c124264224e5c30ac2d9",
+        "legs": [
+          {
+            "name": "north_west",
+            "dispatch_s": 69.34,
+            "finish_s": 94.34,
+            "target_m": [
+              -4.6,
+              4.75
+            ],
+            "scored_distance_cm": 1.285090490387738,
+            "navigation": {
+              "age_s": 0.04000000000000625,
+              "phase": "SETTLE",
+              "reason": "",
+              "since_first_settle_s": 0.4399999999999977,
+              "distance_cm": 0.8823392476076783,
+              "speed_mps": 0.1336165607277526,
+              "heading_error_rad": 0.009607163275993872,
+              "chassis_wz": 0.014865103357549796,
+              "beside_track": 0
+            },
+            "observer": {
+              "age_s": 0.016000000000005343,
+              "speed_mps": 0.07924746077726902,
+              "distance_cm": 0.807507303148459
+            }
+          }
+        ]
+      },
+      {
+        "batch": "hold316",
+        "run": "20261231T164612-six_gate-5202/01",
+        "seed": 4641,
+        "trial_sha256": "774356c942796a83eedd5615f3862b8936073a757c2a16bfe582ff8b0b15e4be",
+        "status_sha256": "ec24e3ddc2a704031f2d8a60abde378c0c1a38722844a03df730d3e13df75963",
+        "trace_sha256": "a12be8a372eb219be2625732fdba21529cb5d2b21adca710cf3f667352bfc2ca",
+        "legs": [
+          {
+            "name": "north_west",
+            "dispatch_s": 71.06,
+            "finish_s": 96.06,
+            "target_m": [
+              -4.6,
+              4.75
+            ],
+            "scored_distance_cm": 14.78625987640256,
+            "navigation": {
+              "age_s": 0.03900000000000148,
+              "phase": "DRIVE",
+              "reason": "",
+              "since_first_settle_s": null,
+              "distance_cm": 42.399819758627714,
+              "speed_mps": 1.254784340232733,
+              "heading_error_rad": 0.4001282703958268,
+              "chassis_wz": -3.1169370027243253,
+              "beside_track": 0
+            },
+            "observer": {
+              "age_s": 0.009000000000000341,
+              "speed_mps": 1.3131515095195136,
+              "distance_cm": 37.02160218636623
+            }
+          }
+        ]
+      },
+      {
+        "batch": "hold316",
+        "run": "20261231T164827-six_gate-9152/01",
+        "seed": 4643,
+        "trial_sha256": "76662d41ef528757be8441a31d2b569b9b678a1a1097eced5c732a1045a40533",
+        "status_sha256": "f403feaf9a36652f98937f40a14827b729dec82d474b62b078beff529b527c95",
+        "trace_sha256": "c04ee0298f1e07fafa36d72737baf29884bdad044faf7858bf5b593c11ce1838",
+        "legs": [
+          {
+            "name": "north_west",
+            "dispatch_s": 70.78,
+            "finish_s": 95.78,
+            "target_m": [
+              -4.6,
+              4.75
+            ],
+            "scored_distance_cm": 2.2007937889940936,
+            "navigation": {
+              "age_s": 0.01999999999999602,
+              "phase": "SETTLE",
+              "reason": "LEVEL_BRAKE",
+              "since_first_settle_s": 0.6200000000000045,
+              "distance_cm": 0.371716487734798,
+              "speed_mps": 0.014439515109170423,
+              "heading_error_rad": 0.0020432673858808703,
+              "chassis_wz": 0.018397284129593378,
+              "beside_track": 0
+            },
+            "observer": {
+              "age_s": 0.018000000000000682,
+              "speed_mps": 0.02051775681643799,
+              "distance_cm": 2.1139024641613364
+            }
+          }
+        ]
+      },
+      {
+        "batch": "check316",
+        "run": "20261231T174323-six_gate-6605/01",
+        "seed": 5341,
+        "trial_sha256": "4e94aec6179790b38696f59c647127a1a9b56c882fc12583ed97a9f51f79fcee",
+        "status_sha256": "18875d547273828aca82f89c99905594f0c5cf5ec59fe3cf512cb99cd50ad756",
+        "trace_sha256": "7f83d402c537ac61b4529c3cb49b07a5086d3d291c76f4472bec473047289ce2",
+        "legs": [
+          {
+            "name": "north_west",
+            "dispatch_s": 69.72,
+            "finish_s": 94.72,
+            "target_m": [
+              -4.6,
+              4.75
+            ],
+            "scored_distance_cm": 21.606492594903077,
+            "navigation": {
+              "age_s": 0.01999999999999602,
+              "phase": "DOCK",
+              "reason": "",
+              "since_first_settle_s": null,
+              "distance_cm": 22.8909736357936,
+              "speed_mps": 0.016403399556293125,
+              "heading_error_rad": 0.0007178101465474181,
+              "chassis_wz": 0.00456723740074007,
+              "beside_track": 24
+            },
+            "observer": {
+              "age_s": 0.007000000000005002,
+              "speed_mps": 0.006886784913457717,
+              "distance_cm": 21.850463624855934
+            }
+          }
+        ]
+      },
+      {
+        "batch": "check316",
+        "run": "20261231T174325-six_gate-6045/01",
+        "seed": 5342,
+        "trial_sha256": "45f46bdc2325fa71104d8d548e051e3e86ce62c2e3fbc6e9ae4f50b481bf21f2",
+        "status_sha256": "e03995e791d6cd1f3d1a82ebb972de5e2981cb8781bb03946f4fff8104c03bbe",
+        "trace_sha256": "ca72d6420589c041a99a34a9803bd408822361e2f27e231a6d14cdfa3dd34720",
+        "legs": [
+          {
+            "name": "north_west",
+            "dispatch_s": 71.46000000000001,
+            "finish_s": 96.46000000000001,
+            "target_m": [
+              -4.6,
+              4.75
+            ],
+            "scored_distance_cm": 1.3311609853675617,
+            "navigation": {
+              "age_s": 0.060000000000002274,
+              "phase": "SETTLE",
+              "reason": "",
+              "since_first_settle_s": 0.5600000000000023,
+              "distance_cm": 0.8342750542773639,
+              "speed_mps": 0.03099427239463639,
+              "heading_error_rad": -0.0003275475841751623,
+              "chassis_wz": -0.013614416955622436,
+              "beside_track": 0
+            },
+            "observer": {
+              "age_s": 0.010000000000005116,
+              "speed_mps": 0.0053890859122684796,
+              "distance_cm": 1.2582511921357993
+            }
+          }
+        ]
+      },
+      {
+        "batch": "check316",
+        "run": "20261231T174325-six_gate-e666/01",
+        "seed": 5343,
+        "trial_sha256": "f65fbfdc5e321e3981ae7fe35865dd71d131d87595f0058a40203d85cef7ef86",
+        "status_sha256": "f2d2b2015ed52639316cc88e54a8f7f5dbb52d59293c8cb1b31fa17d8a3a85b2",
+        "trace_sha256": "d1fbfa2ca57621cfad481a57b60b36fd22852be45b8ca2e236eb65b37162cbee",
+        "legs": [
+          {
+            "name": "north_west",
+            "dispatch_s": 70.30000000000001,
+            "finish_s": 95.30000000000001,
+            "target_m": [
+              -4.6,
+              4.75
+            ],
+            "scored_distance_cm": 2.3815061340320502,
+            "navigation": {
+              "age_s": 0.04000000000000625,
+              "phase": "SETTLE",
+              "reason": "PREDICTED_COLLISION",
+              "since_first_settle_s": 0.2400000000000091,
+              "distance_cm": 5.161634274000608,
+              "speed_mps": 0.16772462009514114,
+              "heading_error_rad": 0.05929762924395672,
+              "chassis_wz": -1.0725521122662292,
+              "beside_track": 0
+            },
+            "observer": {
+              "age_s": 1.4210854715202004e-14,
+              "speed_mps": 0.11578984602997623,
+              "distance_cm": 3.4014995884627988
+            }
+          }
+        ]
+      },
+      {
+        "batch": "check316",
+        "run": "20261231T174549-six_gate-0c75/01",
+        "seed": 5641,
+        "trial_sha256": "16643a3467988094f1974903b3e9751c104b64caa4507c6b613e4773b3b3b370",
+        "status_sha256": "e11ede85ef1d479748ba43b78f35472d54ef3d161e83c7fc788e3f1ef6df479f",
+        "trace_sha256": "481e6cfec5426d2cb41e84484ce84094eafcea01f9d8d39d258110ba4230939b",
+        "legs": [
+          {
+            "name": "north_west",
+            "dispatch_s": 71.48,
+            "finish_s": 96.48,
+            "target_m": [
+              -4.6,
+              4.75
+            ],
+            "scored_distance_cm": 2.2472992542953794,
+            "navigation": {
+              "age_s": 0.0799999999999983,
+              "phase": "SETTLE",
+              "reason": "",
+              "since_first_settle_s": 1.0799999999999983,
+              "distance_cm": 0.6305643876027328,
+              "speed_mps": 0.01714156034172091,
+              "heading_error_rad": -0.0007661178295243182,
+              "chassis_wz": -0.000347285674456934,
+              "beside_track": 0
+            },
+            "observer": {
+              "age_s": 0.009000000000000341,
+              "speed_mps": 0.015318343025759447,
+              "distance_cm": 1.5938779059009966
+            }
+          }
+        ]
+      },
+      {
+        "batch": "check316",
+        "run": "20261231T174552-six_gate-91ab/01",
+        "seed": 5643,
+        "trial_sha256": "63a3178cd7971e8172bff9a1bdd035b09304452fb9fc95cdce24ab1882516adf",
+        "status_sha256": "f54fc1ab00835e39f0abe1dbfb2e08c280e91fecbb42211e19a3903c27caebd4",
+        "trace_sha256": "28b8669b7fd057f33df705521de1c5cd6c6f7f57863def612ab3173f2eafc233",
+        "legs": [
+          {
+            "name": "north_west",
+            "dispatch_s": 69.94,
+            "finish_s": 94.94000000000001,
+            "target_m": [
+              -4.6,
+              4.75
+            ],
+            "scored_distance_cm": 34.54066097070397,
+            "navigation": {
+              "age_s": 1.4210854715202004e-14,
+              "phase": "WAIT",
+              "reason": "START_OCCUPIED",
+              "since_first_settle_s": null,
+              "distance_cm": 44.12825303335648,
+              "speed_mps": 0.7045974682213624,
+              "heading_error_rad": -0.008511796660792699,
+              "chassis_wz": -0.5729073140862859,
+              "beside_track": 0
+            },
+            "observer": {
+              "age_s": 0.012000000000014666,
+              "speed_mps": 0.7317682367908637,
+              "distance_cm": 45.167384667636654
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

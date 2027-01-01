@@ -1,0 +1,322 @@
+{
+  "version": "V313",
+  "date_beijing": "2027-01-01",
+  "platform": "Ubuntu 24.04 x86_64 / ROS 2 Jazzy",
+  "hardware_connected": false,
+  "simulated_sensors": true,
+  "core_commit": "844c4385554315913d77c0eee8182d210e546a05",
+  "manifest_sha256": "85a9db1ee374f3b88ca6b4fcb1adb10145b9aeb4f5a523bf1c706dea89c36b58",
+  "full_workspace": {
+    "unit": {
+      "passed": 65,
+      "first_zero_after_ms": {
+        "intent": 267.0,
+        "panel": 352.6,
+        "imu": 131.0
+      },
+      "old_goal_resumed": false
+    },
+    "slam": {
+      "sensor_frames": 335,
+      "keyframes": 98,
+      "stations": 3,
+      "loop_closures": 1,
+      "points": 86082,
+      "coverage": {
+        "floor_m2": 39.8,
+        "center_m2": 25.22,
+        "largest_m2": 25.22,
+        "checked_frames": 98,
+        "track_clear_fraction": 1.0
+      },
+      "localization": {
+        "stage": "localization",
+        "accepted": 108,
+        "time_range": [
+          3.199969769,
+          13.899965525
+        ],
+        "input_rejected": 0,
+        "received": 115,
+        "frames_without_pose": 7,
+        "horizontal_rmse": 0.003683751,
+        "max_xy": 0.00632499,
+        "max_yaw_deg": 0.05197448,
+        "last_error": [
+          -0.000431376,
+          0.003847982,
+          0.008064081,
+          0.00071415
+        ],
+        "backend": "cpu",
+        "search_ms": 12.38794,
+        "route_ready": true,
+        "plan_note": "路径已生成",
+        "route_points": 27,
+        "obstacles": 0,
+        "age_p50_ms": 25.135040283,
+        "age_p95_ms": 27.029824257
+      }
+    },
+    "raw_sensor_test": {
+      "input": "generated rolling Livox CustomMsg 10 Hz with 200 Hz IMU",
+      "mapping": {
+        "stage": "mapping",
+        "accepted": 215,
+        "time_range": [
+          2.499991417,
+          23.899987221
+        ],
+        "input_rejected": 0,
+        "received": 215,
+        "frames_without_pose": 0,
+        "horizontal_rmse": 0.005339645,
+        "max_xy": 0.009790029,
+        "max_yaw_deg": 0.076164686,
+        "last_error": [
+          0.001154101,
+          0.002840847,
+          0.000928702,
+          0.000622383
+        ],
+        "age_p50_ms": 34.705638885,
+        "age_p95_ms": 40.401530266
+      },
+      "navigation": {
+        "stage": "localization",
+        "accepted": 108,
+        "time_range": [
+          3.199969769,
+          13.899965525
+        ],
+        "input_rejected": 0,
+        "received": 115,
+        "frames_without_pose": 7,
+        "horizontal_rmse": 0.00441413,
+        "max_xy": 0.007652347,
+        "max_yaw_deg": 0.05060172,
+        "last_error": [
+          -0.001899872,
+          0.004252145,
+          0.008000807,
+          0.000665129
+        ],
+        "backend": "cuda",
+        "search_ms": 5.026561,
+        "route_ready": true,
+        "plan_note": "路径已生成",
+        "route_points": 27,
+        "obstacles": 0,
+        "age_p50_ms": 26.813268661,
+        "age_p95_ms": 29.122638702
+      },
+      "coverage": {
+        "floor_m2": 37.05,
+        "center_m2": 21.88,
+        "largest_m2": 21.88,
+        "checked_frames": 215,
+        "track_clear_fraction": 0.735
+      },
+      "closed_loop": {
+        "clear": {
+          "heading_rad": -1.311592654,
+          "outcome": "已到达，可继续选点",
+          "duration_s": 7.1,
+          "received_commands": 237,
+          "maximum_speed_mps": 0.25,
+          "nonzero_angular_commands": 0,
+          "goal_error_m": 0.031013353,
+          "final_speed_mps": 0.0,
+          "backend": "cpu"
+        },
+        "crossing": {
+          "heading_rad": -1.311592654,
+          "outcome": "已到达，可继续选点",
+          "duration_s": 9.1,
+          "received_commands": 303,
+          "maximum_speed_mps": 0.25,
+          "nonzero_angular_commands": 0,
+          "goal_error_m": 0.029000888,
+          "final_speed_mps": 0.0,
+          "backend": "cpu",
+          "min_clearance_m": 0.417878723,
+          "tracked_frames": 84,
+          "hit_frames": 94,
+          "wait_s": 1.9
+        },
+        "lost": {
+          "heading_rad": -1.311592654,
+          "outcome": "持续受阻，已取消目标",
+          "duration_s": 7.9,
+          "received_commands": 262,
+          "maximum_speed_mps": 0.25,
+          "nonzero_angular_commands": 0,
+          "goal_error_m": null,
+          "final_speed_mps": 0.0,
+          "backend": "cpu",
+          "min_clearance_m": 0.237347411,
+          "tracked_frames": 81,
+          "hit_frames": 79,
+          "wait_s": 7.0
+        },
+        "blind": {
+          "heading_rad": 1.83,
+          "outcome": "起步方向低处视野不足，已解锁。请手动换向",
+          "duration_s": 0.1,
+          "received_commands": 0,
+          "maximum_speed_mps": 0.0,
+          "nonzero_angular_commands": 0,
+          "goal_error_m": null,
+          "final_speed_mps": 0.0,
+          "backend": "cpu",
+          "min_clearance_m": 0.3909,
+          "tracked_frames": 4,
+          "hit_frames": 10,
+          "wait_s": null
+        }
+      }
+    },
+    "rviz_lite": {
+      "map": {
+        "stages": [
+          "等待传感器",
+          "手控建图",
+          "正在保存",
+          "已保存"
+        ],
+        "scans": 215,
+        "sensors": "雷达 10 Hz    IMU 200 Hz",
+        "age_in_ui_p95_ms": 99.0,
+        "processes": {
+          "pointlio_mapping": {
+            "core_percent": 21.4,
+            "sampled_peak_rss_mib": 86.5
+          },
+          "real_station": {
+            "core_percent": 5.9,
+            "sampled_peak_rss_mib": 211.3
+          },
+          "rviz2": {
+            "core_percent": 14.8,
+            "sampled_peak_rss_mib": 262.5
+          }
+        },
+        "retries_after_clock_jump": 0
+      },
+      "nav": {
+        "stages": [
+          "等待传感器",
+          "全场定位",
+          "已定位",
+          "已锁向",
+          "路线预览",
+          "已定位"
+        ],
+        "scans": 146,
+        "sensors": "雷达 10 Hz    IMU 200 Hz",
+        "age_in_ui_p95_ms": 99.0,
+        "processes": {
+          "pointlio_mapping": {
+            "core_percent": 13.2,
+            "sampled_peak_rss_mib": 79.8
+          },
+          "real_station": {
+            "core_percent": 5.2,
+            "sampled_peak_rss_mib": 208.4
+          },
+          "rviz2": {
+            "core_percent": 9.5,
+            "sampled_peak_rss_mib": 252.9
+          }
+        },
+        "retries_after_clock_jump": 0
+      },
+      "lite": true
+    },
+    "rolling_gui": {
+      "map": {
+        "frames": 217,
+        "sensors": "雷达 10 Hz    IMU 200 Hz",
+        "messages": 0,
+        "coverage": {
+          "floor_m2": 37.1,
+          "center_m2": 21.97,
+          "largest_m2": 21.97,
+          "checked_frames": 217,
+          "track_clear_fraction": 0.737
+        }
+      },
+      "nav": {
+        "frames": 203,
+        "sensors": "雷达 10 Hz    IMU 199 Hz",
+        "messages": 237,
+        "goal": [
+          -0.657999814,
+          -0.747655392
+        ],
+        "duration_s": 7.1,
+        "goal_error_m": 0.031838995,
+        "max_speed_mps": 0.25,
+        "nonzero_angular": 0,
+        "final_speed_mps": 0.0
+      }
+    }
+  },
+  "standalone_cpu": {
+    "unit": {
+      "passed": 65,
+      "first_zero_after_ms": {
+        "intent": 244.3,
+        "panel": 359.8,
+        "imu": 122.1
+      },
+      "old_goal_resumed": false
+    },
+    "slam": {
+      "sensor_frames": 335,
+      "keyframes": 98,
+      "stations": 3,
+      "loop_closures": 1,
+      "points": 86327,
+      "coverage": {
+        "floor_m2": 39.94,
+        "center_m2": 25.02,
+        "largest_m2": 25.02,
+        "checked_frames": 98,
+        "track_clear_fraction": 1.0
+      },
+      "localization": {
+        "stage": "localization",
+        "accepted": 108,
+        "time_range": [
+          3.199969769,
+          13.899965525
+        ],
+        "input_rejected": 0,
+        "received": 115,
+        "frames_without_pose": 7,
+        "horizontal_rmse": 0.003695384,
+        "max_xy": 0.006407889,
+        "max_yaw_deg": 0.051686236,
+        "last_error": [
+          -0.000336268,
+          0.003875524,
+          0.008147016,
+          0.000709444
+        ],
+        "backend": "cpu",
+        "search_ms": 11.897074,
+        "route_ready": true,
+        "plan_note": "路径已生成",
+        "route_points": 27,
+        "obstacles": 0,
+        "age_p50_ms": 25.401830673,
+        "age_p95_ms": 27.588582039
+      }
+    }
+  },
+  "field_preflight": {
+    "ok": false,
+    "reason": "192.168.1.50 unavailable on development machine"
+  }
+}

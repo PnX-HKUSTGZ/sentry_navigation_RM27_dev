@@ -1,0 +1,79 @@
+<!doctype html>
+<!-- 由 ./tools/nav architecture --sync 生成，源文件位于 tools/architecture/ -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RM27 哨兵导航图谱</title>
+<style>{{style.css}}</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="#overview" data-page="overview" aria-label="RM27 哨兵导航首页">
+    <svg width="39" height="36" viewBox="0 0 42 38" fill="none" aria-hidden="true">
+      <path d="M1 31 19 2l5 9-9 15 9-5 4 7-22 8z" fill="#103b39"/>
+      <path d="M22 2h10l9 34-9-4-6-19z" fill="#08a58b"/>
+      <circle cx="21.5" cy="18" r="2.7" fill="#ee783b"/>
+    </svg>
+    <strong>RM27</strong><span>哨兵导航</span>
+  </a>
+  <nav id="nav" aria-label="主导航">
+    <a href="#overview" data-page="overview">算法图谱</a>
+    <a href="#stack" data-page="stack">技术栈</a>
+    <a href="#history" data-page="history">版本记录</a>
+  </nav>
+  <div class="actions">
+    <button id="find" aria-label="搜索模块或算法"><span data-icon="search"></span><span>搜索模块或算法</span><kbd>/</kbd></button>
+    <button id="help" class="icon" aria-label="阅读指南" title="阅读指南" data-icon="help"></button>
+    <button id="current" data-page="history" title="查看版本记录"></button>
+    <button id="toggle" class="icon" aria-label="主导航" aria-expanded="false" data-icon="menu"></button>
+  </div>
+</header>
+<button id="veil" aria-label="关闭菜单"></button>
+<main>
+  <button id="warning" data-page="history" hidden></button>
+  <div id="workspace">
+    <section id="canvas" aria-label="算法流程图" aria-describedby="summary">
+      <div id="caption">
+        <button id="catalog" aria-label="切换流程图"></button>
+        <nav id="chapters" aria-label="流程图目录"></nav>
+        <button class="primary" id="tour"></button>
+      </div>
+      <p id="summary"></p>
+      <div id="viewport" tabindex="0" aria-label="可拖动流程图，左右方向键切换模块">
+        <div id="diagram"><svg id="wires" aria-hidden="true"></svg><div id="cards"></div></div>
+      </div>
+      <div id="canvasFooter">
+        <div id="legend"></div>
+        <div class="tools">
+          <button id="minus" data-icon="minus" title="缩小" aria-label="缩小"></button>
+          <button id="percent" title="恢复默认缩放"></button>
+          <button id="plus" data-icon="plus" title="放大" aria-label="放大"></button>
+          <button id="fit" data-icon="fit" title="适应画布" aria-label="适应画布"></button>
+          <button id="expand" data-icon="expand" title="专注视图" aria-label="专注视图"></button>
+        </div>
+      </div>
+    </section>
+    <button id="shade" aria-label="关闭模块解读"></button>
+    <aside id="reader" aria-label="模块解读">
+      <div id="readerHead">
+        <h2 id="moduleTitle" aria-live="polite"></h2>
+        <button id="prev" class="icon" title="上一个模块" aria-label="上一个模块" data-icon="left"></button>
+        <span id="count"></span>
+        <button id="next" class="icon" title="下一个模块" aria-label="下一个模块" data-icon="right"></button>
+        <button id="closeRead" class="icon" aria-label="关闭解读" data-icon="close"></button>
+      </div>
+      <div id="detail"></div>
+      <div id="walk"></div>
+    </aside>
+  </div>
+  <article id="other" hidden></article>
+</main>
+<dialog id="modal" aria-label="搜索和帮助"></dialog>
+<noscript>请在浏览器中启用 JavaScript 查看架构图。</noscript>
+{{data}}
+<script>{{art.js}}</script>
+<script>{{field.js}}</script>
+<script>{{app.js}}</script>
+</body>
+</html>

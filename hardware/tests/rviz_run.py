@@ -16,7 +16,7 @@ from real_nav.guard import Output
 from real_nav.protocol import ACTION, read, valid_token
 from rm27_localization_interfaces.msg import FrontendFrame
 from room import ROOT, V, frame, make_map
-from ros_frames import message
+from ros_frames import message, stationary_imu
 from real_nav.station import Station
 
 
@@ -51,6 +51,8 @@ def run(mode, out, folder):
             "/cmd_vel:=" + sink,
             "-r",
             "/point_lio/backend_frame:=/ci/frames",
+            "-r",
+            "/livox/imu:=/ci/imu",
         ]
     )
     station = Station()
@@ -68,6 +70,7 @@ def run(mode, out, folder):
     if drive:
         assert guard.pub.topic_name == sink and not station.count_publishers("/cmd_vel")
         ros.create_subscription(Twist, sink, outputs.append, 10)
+        stationary_imu(ros)
     executor = rclpy.executors.SingleThreadedExecutor()
     for n in (station, ros, guard):
         if n is not None:

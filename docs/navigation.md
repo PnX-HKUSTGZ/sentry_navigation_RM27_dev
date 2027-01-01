@@ -1,6 +1,6 @@
 # RMUC2027 哨兵导航设计
 
-[复现实验](../evaluation/navigation/README.md) · [仿真接口](../simulation/README.md) · [逐点去畸变和实车差异](field-trace.md) · [源码](../src/sentry_navigation)
+[交互式导航算法图谱](architecture.html) · [迭代同步说明](architecture.md) · [复现实验](../evaluation/navigation/README.md) · [仿真接口](../simulation/README.md) · [逐点去畸变和实车差异](field-trace.md) · [源码](../src/sentry_navigation)
 
 ## 分工和坐标
 
@@ -115,7 +115,11 @@ RMUC2027 的训练和正式赛都优先在平地行驶。普通栅格、低洞�
 
 控制回路根据车速检查最后一次可用的环境观测。0.75 m/s 及以下最多等 300 ms，1.70 m/s 及以上最多等 195 ms，中间线性插值。达到限值就停车，减速后同一帧也不能解除保护。报告同时记录停车命令和实际制动位移，可用[断流试验](field-trace.md)复核。
 
-### V214 路口判断
+### V313 交付范围
+
+仿真复用 V313 的六洞规划、路口让行和贴边靠停。旁车外轮廓的侧边轻微漂移时，检查 [六帧重叠的车面](../src/sentry_navigation/src/crossing_queue.cpp) 是否仍在同一位置。传感器和控制器的运行边界见[交付报告](RMUC2027-V313-release.md)。实车按照[独立的控制契约](../hardware/docs/integration.md)工作，单独使用去畸变点云、固定朝向规划和低速控制。
+
+### 沿用的 V214 路口判断
 
 [路口判断](../src/sentry_navigation/src/crossing_queue.cpp)对待横穿的线段检查每辆车从上次观测起的可达范围。只有一台车可能进入时，主车可以选择同侧等候点，观察对方运动，再检查横穿或退让路径。如果另一台车也可能进入，就不能沿用这条单车策略。所有障碍继续参与制动与碰撞检查。短时丢失观测仍有风险，见[换种子复测](RMUC2027-V214.md#results)。
 

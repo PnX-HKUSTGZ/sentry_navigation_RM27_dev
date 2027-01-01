@@ -225,7 +225,11 @@ class NavigationNode final : public rclcpp::Node {
         active_=std::move(handle); goal_start_=start;
         if(!advance && !navigator_.accept(goal,start)) finish(false,"INVALID_GOAL");
       });
-    timer_=rclcpp::create_timer(this,get_clock(),rclcpp::Duration::from_seconds(.02),[this]{tick();});
+    timer_=rclcpp::create_timer(this,get_clock(),rclcpp::Duration::from_seconds(.02),[this]{
+      if(!travel_guard_ || startup_stop_.due(now().seconds(),last_received_>=0.,
+           active_ || navigator_.committed() || navigator_.parking() || estimator_.initialized()))
+        tick();
+    });
     watchdog_=create_wall_timer(std::chrono::milliseconds(100),[this]{
       const double gap=elapsed(last_tick_);
       if(gap>.4 && (active_ || navigator_.parking())){
@@ -542,11 +546,21 @@ class NavigationNode final : public rclcpp::Node {
     if(const auto age=navigator_.viewAge(); age && navigator_.phase()==Phase::drive)
       data["path_view_age_s"]=*age;
     if(const auto* veto=navigator_.crossingBlock()) data["crossing_veto"]=veto;
+    if(const auto* veto=navigator_.withdrawalVeto()) data["withdrawal_veto"]=veto;
+    if(const double m=navigator_.faceAdvance(); m>0.) data["closing_face_m"]=m;
+    if(const auto* evidence=navigator_.parkingEvidence()) data["parking_evidence"]=evidence;
+    if(navigator_.restoredTrails()) data["restored_brake_trails"]=navigator_.restoredTrails();
+    if(const auto* scan=navigator_.parkingScan())
+      data["parking_scan"]={{"stage",scan->scanned},{"wide",scan->wide},
+                            {"exit_stage",navigator_.exitStage()},
+        {"stable_s",scan->first>=0.?scan->last-scan->first:0.},{"confirmed",scan->confirmed}};
     if(verify_lift_ && navigator_.phase()==Phase::raise)
       data["lift_confirmed"]=navigator_.liftConfirmation();
     if(navigator_.checksWall()) data["pending_walls"]=navigator_.pendingWalls();
     if(travel_guard_) data["travel_guard_stops"]=travel_stops_;
     if(navigator_.fieldGrade()) data["stacked_updates"]=estimator_.stacked_updates;
+    if(navigator_.fieldGrade() && navigator_.phase()==Phase::drive && navigator_.plan().around_lane)
+      data["around_lane"]=true;
     if(navigator_.fieldGrade() && navigator_.phase()==Phase::drive && navigator_.plan().lane){
       const auto& lane=*navigator_.plan().lane;
       data["lane_length_m"]=lane.length;
@@ -636,6 +650,23 @@ class NavigationNode final : public rclcpp::Node {
       else if(obs.surface()) ++patches;
       else {
         data["tracks"].push_back({obs.id,obs.p.x(),obs.p.y(),obs.v.x(),obs.v.y(),obs.radius,obs.stamp,obs.hits});
+        // In a close field encounter preserve the actual visible edges
+        // separately from the completed detection box. A few numbers
+        // per fresh track suffice to diagnose a clipped departure
+        // without recording the point cloud or a simulator pose.
+        if(travel_guard_ && motion && obs.strip.observations>0 &&
+           t>=obs.stamp && t-obs.stamp<.18 && (obs.p-motion->base.xy()).squaredNorm()<2.7*2.7)
+          data["nearby_strips"].push_back({obs.id,obs.strip.low.x(),obs.strip.low.y(),
+              obs.strip.high.x(),obs.strip.high.y(),obs.strip.observations,obs.last_measurement.x(),
+              obs.last_measurement.y(),obs.quiet,obs.departing,obs.moving_stamp});
+        if(navigator_.fieldGrade() && obs.profile.axis>=0 && obs.profile.axis<2 &&
+           std::isfinite(obs.profile.plane) && t>=obs.stamp && t-obs.stamp<.18){
+          const int axis=obs.profile.axis;
+          const double tip=obs.profile.sign>0?obs.strip.high[axis]:-obs.strip.low[axis];
+          if(tip-obs.profile.plane>.075)
+            data["face_extensions"].push_back({obs.id,axis,obs.profile.sign,obs.profile.plane,
+                                                tip-obs.profile.plane,obs.last_step[axis]});
+        }
         if(obs.shapeKnown()) data["parked_bounds"].push_back({obs.id,obs.box.low.x(),obs.box.low.y(),
             obs.box.high.x(),obs.box.high.y(),obs.box.observations});
         if(obs.shapeKnown() && obs.measured.observations)
@@ -667,8 +698,8 @@ class NavigationNode final : public rclcpp::Node {
     const double at=std::min(estimator_.imuStamp(),estimator_.jointStamp());
     const auto motion=estimator_.predict(at);
     g_.connected=g_.connected && t-g_stamp_<.23 && t-g_stamp_>=-.02;
-    const bool ready=motion && estimator_.trusted(t) && g_.connected &&
-        scene_guard_.allow(t,scene_.stamp,motion->velocity.head<2>().norm());
+    const bool pose_ready=motion && estimator_.trusted(t) && g_.connected;
+    const bool ready=pose_ready && scene_guard_.allow(t,scene_.stamp,motion->velocity.head<2>().norm());
     const bool trusted=ready && (!travel_guard_ ||
         SceneGuard::inertial(t-estimator_.imuStamp(),motion->velocity.head<2>().norm()));
     if(ready && !trusted && valid_) ++travel_stops_;
@@ -681,11 +712,17 @@ class NavigationNode final : public rclcpp::Node {
     if(trusted){
       odometry(*motion);
       if(active_ || navigator_.parking()) cmd=navigator_.update(*motion,scene_,g_,t,peer_tracks_);
-      else if(navigator_.gate()<0 && !g_.want_upright && t-requested_>.55) request(true,t);
+      else {
+        navigator_.observeIdle(*motion,scene_,g_,t);
+        if(navigator_.gate()<0 && !g_.want_upright && t-requested_>.55) request(true,t);
+      }
       if(cmd.request_up) request(*cmd.request_up,t);
       else sweep(t,navigator_.wantSweep());
     } else {
-      navigator_.hold();
+      if(pose_ready && !ready && active_ && navigator_.fieldGrade() &&
+         SceneGuard::inertial(t-estimator_.imuStamp(),motion->velocity.head<2>().norm()))
+        navigator_.holdForScan(t,scene_.stamp);
+      else navigator_.hold();
       // Before a fix, a second viewpoint can be obtained from the
       // independent yaw link. The drive continues to publish only zero.
       if(starting_view_ && !g_.want_upright && t-requested_>.55) request(true,t);
@@ -725,6 +762,7 @@ class NavigationNode final : public rclcpp::Node {
   double last_delayed_=-1.;
   Estimator estimator_;
   Perception scene_;
+  InitialStandstill startup_stop_;
   SceneGuard scene_guard_;
   Navigator navigator_;
   Survey survey_;

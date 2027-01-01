@@ -2,7 +2,7 @@
 # A portable workspace for the field laptop. No simulator or recorded runs.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/../.."
-name=sentry_navigation_RM27_real_slam
+name=sentry_navigation_RM27_V313_real_slam
 mkdir -p dist
 tmp=$(mktemp -d "$PWD/dist/.export-XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
@@ -11,9 +11,16 @@ if [[ -f shared/sentry_navigation/src/planner.cpp ]]; then core="shared/sentry_n
 target="$tmp/$name"
 mkdir -p "$target/shared/sentry_navigation/"{src,include/sentry}
 cp -a real slam .gitignore COLCON_IGNORE src tests tools docs README.md SLAM.md "$target/"
-cp "$core"/include/sentry/{common,correlation,crossing_queue,localizer,planner,scan_pair,world}.hpp "$target/shared/sentry_navigation/include/sentry/"
-cp "$core/embed.cmake" "$target/shared/sentry_navigation/"
-cp "$core"/src/{correlation.cpp,crossing_queue.cpp,localizer.cpp,planner.cpp,scan_pair.cpp,search.cu,upright.cpp,world.cpp} "$target/shared/sentry_navigation/src/"
+manifest="$PWD/src/sentry_real/core/V313.sha256"
+(
+  cd "$core"
+  sha256sum --strict --quiet -c "$manifest"
+  while read -r digest path; do
+    cp --parents -- "$path" "$target/shared/sentry_navigation/"
+  done < "$manifest"
+  cd "$target/shared/sentry_navigation"
+  sha256sum --strict --quiet -c "$manifest"
+)
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-30 00:00:00 UTC' \
   --exclude='__pycache__' --exclude='*.pyc' --exclude='.pytest_cache' --exclude='.git' --exclude='.vscode' --exclude='.idea' \
   --exclude='*.log' --exclude='*.bag' --exclude='*.mcap' --exclude='*.db3' --exclude='*.jsonl' \

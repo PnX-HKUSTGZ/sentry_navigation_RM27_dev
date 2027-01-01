@@ -9,9 +9,9 @@
 完整仓库可跳过解压。若用 `./slam package` 导出的独立源码包，请在车载电脑的空目录中解压。使用 Ubuntu 24.04、ROS 2 Jazzy 和新的终端，准备好 ROS 2 桌面环境和原实车工程依赖。无需把开发机的 build、install、日志或其他仓库拷过去。
 
 ```bash
-sha256sum -c sentry_navigation_RM27_real_slam.tar.gz.sha256
-tar -xzf sentry_navigation_RM27_real_slam.tar.gz
-cd sentry_navigation_RM27_real_slam
+sha256sum -c sentry_navigation_RM27_V313_real_slam.tar.gz.sha256
+tar -xzf sentry_navigation_RM27_V313_real_slam.tar.gz
+cd sentry_navigation_RM27_V313_real_slam
 ```
 
 已经配置好原实车工程依赖的机器可跳过这一步。新机器先在上述目录安装系统依赖。
@@ -37,7 +37,7 @@ JOBS=2 ./slam build --cpu
 ```
 
 - `./slam demo` 在本机隔离的 ROS 域打开 RViz，演示三站往返、测站重访和起点确认。使用合成观测，不打开设备或写入正式地图。关闭 RViz 即可结束。需要更慢时用 `./slam demo --rate 1`。
-- `./slam test --sensors` 用 10 Hz 滚动点云和 200 Hz IMU 驱动实际的 Point-LIO 可执行文件，在临时目录完成回环、保存、V214 实车导航读图、换起点重定位和规划。耗时约一分钟，使用仓库默认锁定配置。最后的统计保存在 `.work/slam_sensors.json`。不接雷达，不驱动车辆。
+- `./slam test --sensors` 用 10 Hz 滚动点云和 200 Hz IMU 驱动实际的 Point-LIO 可执行文件，在临时目录完成回环、保存、V313 实车导航读图、换起点重定位和规划。耗时约一分钟，使用仓库默认锁定配置。最后的统计保存在 `.work/slam_sensors.json`。不接雷达，不驱动车辆。
 - 编译内存不足时用 `JOBS=1 ./slam build --cpu`。建图和回环在 CPU 计算。已有工程同步更新后，也要运行一次 `./slam build` 编译新面板。
 
 ## 接车前检查
@@ -98,10 +98,10 @@ JOBS=2 ./slam build --cpu
 ./real nav hall_01 --lite --cpu
 ```
 
-- 原生地图在 `maps/hall_01/`。同一份融合点云和轨迹生成 PCD、PGM、地形、定位索引和校验文件，调用原车读图程序验证后才发布目录。附加的 `slam.json` 记录最终复核、在线回环事件、净空检查和供核查的原生地图坐标 `recheck_xyz`。最后一条命令打开 V214 实车导航的预览，默认没有行驶出口。
+- 原生地图在 `maps/hall_01/`。同一份融合点云和轨迹生成 PCD、PGM、地形、定位索引和校验文件，调用原车读图程序验证后才发布目录。附加的 `slam.json` 记录最终复核、在线回环事件、净空检查和供核查的原生地图坐标 `recheck_xyz`。最后一条命令打开 V313 实车导航的预览，默认没有行驶出口。
 - `--keep` 保留 `.work/slam/hall_01/frames.npz` 等中间文件，可离线回放。回放只使用封存关键帧，显示速度和帧数与实时采集有差异。未指定时，成功读图后只保留小型报告和正式地图。
 - 如果录制完整但导出中途失败，排除问题后用 `./slam finish hall_01 --keep` 重试。前端重置、有效数据中断超过 0.52 秒、时序倒退、轨迹跳变或采集超限会隔离为 `frames.partial.npz`，不能用此文件发布地图。单次最多 2,000 个关键帧。
-- 通过 `./slam package` 可重新生成不带地图与日志的源码包。包内包含共享的 V214 源码。
+- 通过 `./slam package` 可重新生成不带地图与日志的源码包。包内包含共享的 V313 源码。
 
 ## 接口与边界
 

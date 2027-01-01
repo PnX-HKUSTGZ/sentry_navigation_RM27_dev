@@ -3,13 +3,26 @@
 import array
 from bench_clock import sensor
 
-from sensor_msgs.msg import PointField
+from sensor_msgs.msg import Imu, PointField
 from rm27_localization_interfaces.msg import FrontendFrame
 
 
 def stamp(where, t):
     ns = round(t * 1e9)
     where.sec, where.nanosec = divmod(ns, 10**9)
+
+
+def stationary_imu(node, clock=sensor.time):
+    """For atomic-frame fixtures only. Rolling-scan tests provide their own raw IMU."""
+    pub = node.create_publisher(Imu, "/ci/imu", 10)
+    msg = Imu()
+    msg.linear_acceleration.z = 1.0
+
+    def publish():
+        stamp(msg.header.stamp, clock())
+        pub.publish(msg)
+
+    return node.create_timer(0.005, publish)
 
 
 def message(f, wall=None):

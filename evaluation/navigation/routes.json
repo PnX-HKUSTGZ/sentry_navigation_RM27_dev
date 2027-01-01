@@ -11,6 +11,10 @@
   "opening_turn": [["start", -9.40, 8.09]],
   "north_return": [["centre_west", -3.37, 1.70], ["north_west", -4.60, 4.75]],
   "west_return": [["north_west", -4.60, 4.75], ["south_west", -10.00, -2.95]],
+  "south_exit": [["south_ramp", -4.72, -4.72], ["south_east", 9.06, -4.79]],
+  "east_junction": [
+    ["start", -9.40, 8.09], ["north_outer", 2.60, 8.52], ["east_base", 11.55, 3.55]
+  ],
   "east_return": [
     ["start", -9.40, 8.09], ["north_outer", 2.60, 8.52], ["east_base", 11.55, 3.55],
     ["south_inner", -2.20, -4.27]

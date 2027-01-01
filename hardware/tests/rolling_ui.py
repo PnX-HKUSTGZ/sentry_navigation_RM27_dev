@@ -27,7 +27,7 @@ from test_ros_session import Rig
 
 def workflow(folder, mode):
     nav = mode == "nav"
-    rig = Rig(folder, mode, nav, rviz_lite=True)
+    rig = Rig(folder, mode, nav, rviz_lite=True, raw=True)
     rig.renew.cancel()
     st = rig.station
     sink = "/ci/unused_" + rig.session

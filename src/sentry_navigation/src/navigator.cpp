@@ -17,6 +17,7 @@ void Navigator::set(Phase p,double t) {
   lift_={};lost_during_raise_=false;
   clearing_since_=-1.;clearing_id_=0;
   recheck_={};handoff_={};
+  if(phase_!=Phase::dock || p!=Phase::settle) approach_face_={};
   if(p!=Phase::dock && p!=Phase::settle){dock_sweep_=false;scan_arc_={};}
   sweep_brake_until_=look_recheck_=-1.;
   route_hold_.clear();
@@ -37,9 +38,11 @@ void Navigator::set(Phase p,double t) {
 bool Navigator::accept(Goal goal,double now){
   const auto terminal=planner_.terminal(goal.p,goal.yaw);
   if(!terminal) return false;
+  delayed_trail_.reset();
   watch_.reset();watch_start_=-1.;
   island_={};
-  crossing_queue_={};last_crossing_block_=nullptr;
+  crossing_queue_={};stopped_edge_={};last_crossing_block_=nullptr;
+  reversal_={};
   departure_={};
   step_={};
   requested_=goal.p;
@@ -61,11 +64,15 @@ bool Navigator::advance(Goal goal,double now){
   return true;
 }
 void Navigator::cancel(){
+  delayed_trail_.reset();
+  stopped_observation_.reset();
+  approach_face_={};
   recent_lane_={};
   scan_arc_={};
   watch_.reset();watch_start_=-1.;
   island_={};
-  crossing_queue_={};
+  crossing_queue_={};stopped_edge_={};
+  reversal_={};
   dock_sweep_=false;
   departure_={};
   sweep_brake_until_=-1.;
@@ -81,12 +88,24 @@ void Navigator::cancel(){
   }
   last_.setZero();
 }
+void Navigator::holdForScan(double now,double stamp){
+  // Only an isolated scene watchdog tick with valid pose and IMU
+  // qualifies. A second hold discards even the inactive record.
+  const auto trail=cfg_.field_grade && goal_ && !transit_ && !near_walls_ && !parking()?
+      recent_lane_.suspend(now,stamp):std::nullopt;
+  hold();
+  delayed_trail_=trail;
+}
 void Navigator::hold(){
+  delayed_trail_.reset();
+  stopped_observation_.reset();
+  approach_face_={};
   recent_lane_={};
   scan_arc_={};
   watch_.reset();
   island_={};
-  crossing_queue_={};
+  crossing_queue_={};stopped_edge_={};
+  reversal_={};
   if(phase_==Phase::raise) lost_during_raise_=true;
   const bool finish_sweep=dock_sweep_ && phase_==Phase::settle;
   dock_sweep_=false;
@@ -123,7 +142,8 @@ void Navigator::refreshMap(double now){
   if(goal_) set(Phase::plan,now);
 }
 bool Navigator::wantSweep() const{
-  if(!cfg_.sweep || near_walls_ || route_hold_.active()) return false;
+  if(!cfg_.sweep || near_walls_ || (route_hold_.active() && !route_hold_.atExit()) ||
+     (phase_==Phase::wait && keep_bearing_)) return false;
   if(scan_arc_.active()) return resumeParkingScan();
   if(dock_sweep_ && goal_ && plan_.parked && !transit_ &&
      (phase_==Phase::dock || phase_==Phase::settle)) return true;
@@ -540,6 +560,15 @@ std::optional<V2> Navigator::stepAssist(const Motion& m,const V2& normal,double 
   return .92*direction;
 }
 
+bool ParkingDeparture::retainWarning(const Gimbal& g,const V2& p,double t) const{
+  // A rate spike on the upright stop is a reason to stop driving.
+  // Preserve the warning only, without extending its observation time.
+  if(!motion_ || g.raisedForView() || !g.connected || !g.want_upright) return false;
+  return t>=g.joints.t && t-g.joints.t<.040 && std::abs(g.joints.roll-kPi/2)<.010 &&
+         std::isfinite(g.joints.droll) && t>=motion_->stamp &&
+         t-motion_->stamp<.28 && !withdrawalSide(p,t).isZero();
+}
+
 V2 ParkingDeparture::withdrawalSide(const V2& p,double t) const{
   const bool confirmed=motion_ && t>=motion_->stamp && t-motion_->stamp<=1.45;
   if(!confirmed && (caution_stamp_<0. || t<caution_stamp_ || t-caution_stamp_>.80))
@@ -552,6 +581,45 @@ V2 ParkingDeparture::withdrawalSide(const V2& p,double t) const{
   if(along < -kRadius || along>1.50 || std::abs(side)<.10 ||
      std::abs(side)>kRadius+radius+.09) return V2::Zero();
   return side>0.?across:-across;
+}
+
+// Keep the side chosen from the broad face while a clipped centroid
+// slides across the track. The latest observation is indispensable.
+// This is not a new obstacle or clearance exception. It only restricts
+// the search for an observed, swept retreat from a rejected stop.
+std::optional<ParkingDeparture::Exit> ParkingDeparture::exit(
+    const V2& p,const V2& goal,const std::vector<Track>& tracks,double t,const V2& previous) const {
+  if(!id_ || tracks.size()!=1 || approach_stamp_<0. || !p.allFinite() ||
+     !goal.allFinite() || !(t>=approach_stamp_ && t-approach_stamp_<=1.35)) return {};
+  const auto& o=tracks.front();
+  if(o.id!=id_ || o.unseen || o.split_axis>=0 || o.hits<8 || !o.p.allFinite() ||
+     !o.v.allFinite() || !o.brake_hint.allFinite() || !o.last_step.allFinite() ||
+     !(o.radius>=.30 && o.radius<=.62) || o.stamp!=last_ ||
+     !(t>=o.stamp && t-o.stamp<=.42) || (o.p-anchor_).norm()>.29) return {};
+  const V2 side=normal(axis_);
+  const double offset=(goal-anchor_).dot(side);
+  const V2 away=std::copysign(1.,offset)*side;
+  const V2 rel=p-anchor_,live=p-o.position(t);
+  if(rel.dot(axis_)<.55 || rel.dot(axis_)>1.18 ||
+     rel.dot(away)<.16 || rel.dot(away)>kRadius+o.radius+.06 ||
+     live.dot(away)<.095 || live.dot(axis_)<.35) return {};
+  // When the next goal is along the parked side, leave the projected
+  // lane diagonally while the scanner is returning home. Start only
+  // from a current measurement. During a brief crop, only continue a
+  // verified separation in the same quadrant. Each requested speed is
+  // independently tested against the live map, visibility and braking.
+  const V2 path=goal-p;
+  if(resumed(t) && path.norm()>.88 &&
+     path.dot(away)>.86*path.norm() && (goal-anchor_).dot(axis_)>.56 &&
+     o.shapeKnown() && o.measured.observations>=5 && o.brake_hint.norm()<.15 &&
+     (t-o.stamp<=.18 || (previous.dot(away)>.24 && previous.dot(axis_)>.19)))
+    return Exit{axis_,away,false,true};
+  if(t-o.stamp>.18 || path.norm()>.88 || std::abs(offset)<.15 || std::abs(offset)>.50 ||
+     (goal-anchor_).dot(axis_)<.56 || (goal-anchor_).dot(axis_)>.90) return {};
+  const double advance=(o.last_measurement-anchor_).dot(axis_);
+  const bool closing=advance>.012 && advance<.24 && o.last_step.dot(axis_)>.010 &&
+      (o.brake_hint.dot(axis_)>.10 || o.v.dot(axis_)>.12 || o.last_step.dot(axis_)>.019);
+  return Exit{axis_,away,closing};
 }
 
 V2 ParkingDeparture::waitingStep(const V2& p,const std::vector<Track>& tracks,double t) const{
@@ -691,6 +759,29 @@ std::optional<Track> ParkingDeparture::observe(const std::optional<ParkedApproac
   const V2 relative=p-motion_->position(t);
   if(relative.dot(axis_)<=0. || relative.norm()>1.5) return {};
   return motion_;
+}
+
+bool ParkingObservation::observe(const V2& p,const std::vector<Track>& tracks,double t){
+  if(!(t>=began && t-began<=1.55 && (p-base).norm()<.085) ||
+     face.id<=0 || tracks.size()!=1) return false;
+  const auto& o=tracks.front();
+  if(o.id!=face.id || o.hits<8 || o.unseen || o.split_axis>=0 ||
+     !(o.radius>=.29 && o.radius<=.64) || !o.p.allFinite() || !o.v.allFinite() ||
+     !o.last_measurement.allFinite() || !o.brake_hint.allFinite() ||
+     !(t>=o.stamp && t-o.stamp<=.175 && o.stamp>=stamp && o.stamp-stamp<=.16) ||
+     (p-o.p).norm()>1.44) return false;
+  if(o.stamp>stamp){
+    history.observe(face,p,tracks,t,true);
+    stamp=o.stamp;
+  }
+  return true;
+}
+
+void Navigator::observeIdle(const Motion& m,const Perception& scene,const Gimbal& g,double t){
+  if(!stopped_observation_) return;
+  if(goal_ || phase_!=Phase::idle || !g.raisedForView() || m.velocity.norm()>.12 ||
+     !stopped_observation_->observe(m.base.xy(),scene.obstacles(t),t))
+    stopped_observation_.reset();
 }
 
 // Reuse the planner's elevation price when the only available bypass
@@ -932,8 +1023,18 @@ std::optional<double> TrafficView::rate(const Motion& m,const V2& travel,
         v.dot(u)>.85*v.norm() && r.dot(u)>.75*range;
     const double reach=cruise?std::min(6.10,1.50+1.76*v.norm()):
         std::clamp(1.5+1.25*v.norm(),2.,4.6);
-    if(range<.35 || range>reach) continue;
+    if(range<.35 || range>std::max(5.70,reach)) continue;
     const double ahead=r.dot(u)/range;
+    // At the entry to a bend the speed can dip for a few frames. A
+    // full sweep then loses a stopped car just as we accelerate again.
+    // If the observed and requested bearings agree, retain the current
+    // low exposure along their bisector. This only steers the view.
+    const bool bend=range>=3.25 && range<=5.70 && age<=.18 && o.hits>=5 &&
+        radius>=.34 && o.v.squaredNorm()<=.54*.54 && v.norm()>1.35 &&
+        travel.norm()>1.20 && ahead>.90 && r.dot(v)>.92*range*v.norm() &&
+        v.dot(u)>.82*v.norm() && low.dot(r)>.14*low.norm()*range &&
+        std::abs(normal((u+v.normalized()).normalized()).dot(r))<=1.+radius;
+    if(range>reach && !bend) continue;
     // A quick change of direction can put a close crossing car just
     // behind the new travel bearing before we clear its lane. Retain
     // both in one low sector while they are at most 120 degrees apart.
@@ -947,7 +1048,7 @@ std::optional<double> TrafficView::rate(const Motion& m,const V2& travel,
     const V2 seen=o.p-m.base.xy();
     const double stop=std::clamp(seen.dot(v)/std::max(.01,v.squaredNorm()),0.,cruise?1.82:1.45);
     const double gap=std::min((r+closest*relative).norm(),(seen-stop*v).norm())-radius;
-    if((gap>1.24 && !alongside) || range+gap>=best) continue;
+    if((gap>1.24 && !alongside && !bend) || range+gap>=best) continue;
     const double weight=std::clamp(.50+.30*ahead,.50,.68);
     const V2 look=weight*r/range+(1.-weight)*u;
     double error=std::atan2(normal(low).dot(look),low.dot(look));
@@ -965,18 +1066,99 @@ std::optional<double> TrafficView::rate(const Motion& m,const V2& travel,
   return rate;
 }
 
+// After the side of a retreat has been observed, a continued yaw
+// sweep can hide an oncoming vehicle before we have gained speed.
+// Brake that sweep while the car is still closing in relative motion.
+// The normal view checks for the departure run separately.
+std::optional<double> TrafficView::outwardBrake(const Motion& m,const V2& step,
+                                                const std::vector<Track>& tracks,double t){
+  const V2 v=m.velocity.head<2>(),p=m.base.xy(),low=(m.sensor.q*V3::UnitZ()).head<2>();
+  if(!(step.norm()>.26 && v.norm()<1.23 && low.norm()>.32)) return {};
+  std::optional<double> rate;
+  for(const auto& o:tracks){
+    const V2 to=o.position(t)-p;
+    const double d=to.norm();
+    if(d>2.80 && (o.p-p).norm()>2.80) continue;
+    // Do not pick a preferred hazard in a group.
+    if(rate || o.id<=0 || o.unseen || o.split_axis>=0 || o.hits<6 ||
+       !(t>=o.stamp && t-o.stamp<=.19 && o.radius>=.33 && o.radius<=.65 &&
+         d>.75 && d<2.45 && o.v.norm()<1.65)) return {};
+    const double ahead=to.dot(step)/(d*step.norm());
+    if(!(ahead<-.50 && ahead>-.982 && o.v.dot(to)<-.48*d &&
+         (o.v-v).dot(to)<-.12*d && std::abs(normal(o.v.normalized()).dot(to))<.84)) return {};
+    const double error=std::atan2(normal(low).dot(to),low.dot(to));
+    if(!(std::abs(error)>1.12 && std::abs(error)<2.25 && error*m.omega.z()<-.80)) return {};
+    // Keep an angular offset toward the measured side step. Turning
+    // all the way to the other car could hide that side in turn.
+    rate=std::clamp(5.*(error-std::copysign(1.02,error))-.72*m.omega.z(),-3.4,3.4);
+  }
+  return rate;
+}
+
+// At the end of a crossing we can be braking away from a car while
+// the normal sweep turns off its face. Keep the destination and the
+// *measured* car in one low sector through this deceleration. The
+// caller has already excluded competing hazards with watchTarget.
+std::optional<double> TrafficView::brakingAtGoal(const Motion& m,const V2& goal,
+                                                 const Track& car,double now,double spin){
+  const V2 v=m.velocity.head<2>(),p=m.base.xy(),to=car.p-p,route=goal-p;
+  const V2 low=(m.sensor.q*V3::UnitZ()).head<2>();
+  if(car.id<=0 || car.unseen || car.hits<8 || car.split_axis>=0 ||
+     !(car.radius>=.35 && car.radius<=.62 && now>=car.stamp && now-car.stamp<=.17) ||
+     !(v.norm()>=.52 && v.norm()<=2.75 && low.norm()>.32 && car.v.norm()<1.45) ||
+     !(route.norm()>.45 && route.norm()<1.48 && to.norm()>1.26 && to.norm()<2.42) ||
+     to.dot(v)>-.34*to.norm()*v.norm() || route.dot(to)<.68*route.norm()*to.norm())
+    return {};
+  const double error=std::atan2(normal(low).dot(to),low.dot(to));
+  if(!(std::abs(error)>.55 && std::abs(error)<1.58 && spin*error<0.)) return {};
+  const V2 look=p+to.normalized()+route.normalized();
+  const auto rate=CrossingWatch{p,look}.rate(m);
+  if(!rate || *rate*error<=0.) return {};
+  return std::clamp(*rate,-std::abs(spin),std::abs(spin));
+}
+
 // While withdrawing, continuing the full sweep can hide the oncoming
 // vehicle before the chassis has cleared its lane. Look into the angle
 // between its last measured centre and our lateral escape, keeping both
 // the moving track and a possible side step in the low sector.
+bool TrafficView::holdYieldView(const Motion& m,const V2& step,
+                                const std::vector<Track>& tracks,double t){
+  // A retreat can briefly exclude the turning disk. Starting a full
+  // joint sweep here can lose the oncoming vehicle. Retain the current
+  // view only while the low sector covers every nearby hazard and
+  // a live car is still closing.
+  const V2 low=(m.sensor.q*V3::UnitZ()).head<2>();
+  if(!(low.norm()>.32 && step.norm()>.26) || !m.base.xy().allFinite()) return false;
+  const V2 facing=low.normalized();
+  const V2 next=Eigen::Rotation2Dd(.12*m.omega.z())*facing;
+  bool approaching=false;
+  for(const auto& o:tracks){
+    if(!o.p.allFinite() || !o.v.allFinite() || !(t>=o.stamp)) return false;
+    const V2 to=o.position(t)-m.base.xy();
+    if(to.norm()>2.25 && (o.p-m.base.xy()).norm()>2.25) continue;
+    if(o.id<=0 || o.unseen || o.split_axis>=0 || t-o.stamp>.16 ||
+       !(to.norm()>.45) || facing.dot(to)<.76*to.norm()) return false;
+    const V2 soon=to+.12*(o.v-m.velocity.head<2>());
+    if(!(next.dot(soon)>.70*soon.norm())) return false;
+    if(o.hits>=4 && o.radius>=.30 && o.radius<=.61 && to.norm()<1.85 &&
+       o.v.dot(to)<-.24*to.norm() && step.dot(to)<-.20*to.norm()*step.norm())
+      approaching=true;
+  }
+  return approaching;
+}
+
 std::optional<double> TrafficView::retreat(const Motion& m,const V2& step,
-                                          const std::vector<Track>& tracks,double t){
+                                          const std::vector<Track>& tracks,double t,
+                                          bool turn_clear,double sweep){
   const V2 low=(m.sensor.q*V3::UnitZ()).head<2>();
   if(low.norm()<.32 || step.norm()<.15) return {};
   const V2 p=m.base.xy(),velocity=m.velocity.head<2>();
   double best=2.30;
   std::optional<double> rate;
+  int nearby=0;
+  bool losing=false;
   for(const auto& o:tracks){
+    if(!turn_clear && (o.p-p).squaredNorm()<2.8*2.8) ++nearby;
     if(o.id<=0 || o.unseen || o.hits<4 || o.radius<.28 || t<o.stamp || t-o.stamp>.47 ||
        o.v.squaredNorm()<.065) continue;
     const V2 to=o.position(t)-p;
@@ -991,7 +1173,19 @@ std::optional<double> TrafficView::retreat(const Motion& m,const V2& step,
     const double error=std::atan2(normal(low).dot(look),low.dot(look));
     const double feed=normal(to).dot(o.v-velocity)/to.squaredNorm();
     rate=std::clamp(6.8*error-.72*m.omega.z()+std::clamp(feed,-1.6,1.6),-3.4,3.4);
+    if(!turn_clear)
+      losing=o.hits>=6 && o.split_axis<0 && t-o.stamp<.20 && o.radius<=.65 &&
+             o.v.dot(to)<-.35*range && sweep*normal(low).dot(to)<0. &&
+             low.dot(to)<.55*low.norm()*range && *rate*sweep<0.;
     best=range;
+  }
+  // A new reservation can interrupt a turn during a lateral escape.
+  // Restoring the default sweep on those ticks reverses yaw just as
+  // the oncoming car reaches the edge of the view. Brake yaw only.
+  // A nonzero tracking rate still requires the whole segment to clear.
+  if(!turn_clear){
+    if(nearby==1 && losing) return 0.;
+    return {};
   }
   return rate;
 }
@@ -1012,8 +1206,39 @@ bool ParkingView::returnAcrossSide(const ParkedApproach& face,const Track& car,c
   return azimuth>=2.32 && azimuth<2.53;
 }
 
+// While sliding past a stopped vehicle we can sometimes finish
+// looking straight at its side before the reversal reservation ends.
+// The entire approach, including drift under braking, has to stay
+// outside the full remaining sweep. This authorizes a gaze target
+// only. The velocity cap, pivot stop and release checks stay live.
+static bool besideReturn(const Motion& m,const ParkedApproach& face,
+                         const Track& o,double t,const V2& sweep){
+  const int k=face.axis,s=1-k;
+  const auto& a=o.previous_strip;
+  const auto& b=o.strip;
+  if(o.stamp-o.moving_stamp<1.08 || t-o.stamp>.16 || o.step_dt<.055 || o.step_dt>.15 ||
+     !std::isfinite(o.step_dt+o.moving_stamp) || o.radius<.32 || o.radius>.60 ||
+     o.box.observations<6 || o.last_step.norm()>.04 ||
+     std::min(a.observations,b.observations)<450 || !a.low.allFinite() ||
+     !a.high.allFinite() || !b.low.allFinite() || !b.high.allFinite() ||
+     std::min(a.high[s]-a.low[s],b.high[s]-b.low[s])<.45 ||
+     std::max(std::abs(b.high[s]-a.high[s]),std::abs(b.low[s]-a.low[s]))>.036 ||
+     !sweep.allFinite() || !(sweep.norm()>0.)) return false;
+  const auto plane=[&](const Track::Bounds& e){return face.sign>0?e.high[k]:e.low[k];};
+  if(std::abs(plane(b)-plane(a))>.016 ||
+     std::abs(plane(b)-plane(o.measured))>.036) return false;
+  const V2 n=face.sign*V2::Unit(k),lane=sweep.normalized();
+  const V2 here=m.base.xy(),velocity=m.velocity.head<2>();
+  const double margin=kRadius+std::max(o.radius,.46)+.16+
+                      std::max(0.,lane.dot(n))*o.remainingReturn(t);
+  return std::abs(lane[k])<=.14 && std::abs(velocity[k])<=.14 &&
+         std::min((here-o.p).dot(n)+std::min(.0,.25*velocity.dot(n)),
+                  (face.pivot-o.p).dot(n))>=margin;
+}
+
 std::optional<ParkingView::Watch> ParkingView::approach(
-    const Motion& m,const ParkedApproach& face,const std::vector<Track>& tracks,double t){
+    const Motion& m,const ParkedApproach& face,const std::vector<Track>& tracks,double t,
+    std::optional<double> arrival,const Joints* returning){
   const V2 p=m.base.xy(),low=(m.sensor.q*V3::UnitZ()).head<2>();
   const auto car=std::find_if(tracks.begin(),tracks.end(),
                               [&](const Track& o){return o.id==face.id;});
@@ -1044,6 +1269,47 @@ std::optional<ParkingView::Watch> ParkingView::approach(
   // enough to leave room for the next exposure and the drive response.
   const double gap=car->separation(p,t)-kRadius;
   const double speed=std::clamp((gap-.075)/.68,0.,.78);
+  // Ending an independent sweep does not bring the joint home at
+  // once. During its return the chassis can rotate at the commanded
+  // rate while the low sector stays on a sliver of the old box. Keep
+  // both the actual face and our side in view using the encoder rate.
+  // A newly visible tip alone cannot resume the approach.
+  if(returning && t>=returning->t && t-returning->t<.040 &&
+     std::abs(returning->dyaw)>.32 && std::abs(returning->dyaw)<2.20 &&
+     wrap(returning->yaw)*returning->dyaw<-.10 &&
+     to.norm()<1.70 && car->hits>=8 && car->split_axis<0 &&
+     to.dot(toward)>.50*to.norm()){
+    const V2 both=look.normalized()+to.normalized();
+    const double error=std::atan2(normal(low).dot(both),low.dot(both));
+    const double omega=m.omega.z()+returning->dyaw;
+    const double compensate=7.*error-.64*omega+.50*bearing_rate-returning->dyaw;
+    const V2 width=car->strip.high-car->strip.low;
+    const bool visible=t-car->stamp<=.18 && car->strip.observations>=70 &&
+        width.minCoeff()>=0. && width.maxCoeff()>=.20 &&
+        low.dot(to)>.38*low.norm()*to.norm();
+    return Watch{std::clamp(compensate,-3.2,3.2),visible?speed:0.};
+  }
+  // When the final heading looks straight into a centred parked face,
+  // remove the small yaw error while decelerating to the pivot. Keep
+  // the lateral view for off-centre stops and for emerging traffic.
+  // The pivot stop, observation, rotation check and slide still run.
+  if(arrival && std::isfinite(*arrival) && (face.pivot-p).norm()<.58 &&
+     std::abs(side)<.43 && gap>.115 && t-car->stamp<=.18 &&
+     car->hits>=12 && car->measured.observations>=6 && car->split_axis<0 &&
+     car->brake_hint.isZero() &&
+     low.dot(to)>.84*low.norm()*to.norm() &&
+     std::abs(wrap(*arrival-m.base.heading()))<.35 &&
+     std::none_of(tracks.begin(),tracks.end(),[&](const Track& o){
+       return &o!=&*car && (o.p-p).norm()<2.65;
+     })){
+    const V2 final(-std::sin(*arrival),std::cos(*arrival));
+    const V2 sweep=car->returnSweep(t);
+    if(final.dot(toward)>.995 && final.dot(to)>.90*to.norm() &&
+       (sweep.isZero() || besideReturn(m,face,*car,t,sweep))){
+      const double error=wrap(*arrival-m.base.heading());
+      return Watch{std::clamp(8.*error-.72*m.omega.z(),-2.60,2.60),speed,true,!sweep.isZero()};
+    }
+  }
   return Watch{rate,t-car->stamp<=.23?speed:0.};
 }
 
@@ -1097,6 +1363,79 @@ bool RouteHold::safe(const Motion& m,const std::vector<Track>& tracks,double t,b
   return true;
 }
 
+// While observing a departure, a transient predicted footprint can
+// change a direct path into a long detour back through the gate beside
+// us. Keep the stationary sight check alive for a few more exposures.
+// The old route is never driven while it is obstructed.
+bool RouteHold::checkReversal(const Plan& route,const Plan& detour,const Motion& m,
+                              const std::vector<Track>& tracks,double t,double view_start){
+  if(!route.valid() || route.crossing || route.parked || route.approach || route.departure ||
+     route.yielding || !detour.valid() || !detour.crossing || detour.crossing->upright() ||
+     detour.yielding || !(detour.estimate-route.estimate>4.0) ||
+     !(view_start>=0. && t>=view_start && t-view_start<4.) ||
+     !(m.velocity.norm()<.10 && std::abs(m.omega.z())<.15) ||
+     !((m.base.xy()-detour.crossing->entry).norm()<.32)) return false;
+  const V2 ahead=route.points.back().p-m.base.xy();
+  const V2 back=detour.crossing->exit-detour.crossing->entry;
+  if(!(ahead.norm()>1.35 && back.dot(ahead)<-.54*back.norm()*ahead.norm()) ||
+     !safe(m,tracks,t)) return false;
+  if(active()) return at_exit_;
+  for(const auto& o:tracks){
+    const V2 delta=o.p-m.base.xy();
+    if(o.id<=0 || o.unseen || o.hits<4 || !(t>=o.stamp && t-o.stamp<.52) ||
+       !(o.v.norm()>.22 && delta.norm()<5.5 && delta.dot(ahead)>0.)) continue;
+    at_exit_=true;
+    until_=std::min(t+1.45,view_start+4.);
+    return true;
+  }
+  return false;
+}
+
+// The approaching car can momentarily close the open end of a
+// measured return lane. A new path straight through the middle would
+// then follow the car back across the intersection. Brake in sight of
+// the turn for a bounded time and run the full search on every scan.
+bool RouteHold::checkLane(const Plan& route,const Plan& detour,const ReversingLane& lane,
+                          const Motion& m,const std::vector<Track>& tracks,double t){
+  if(!route.around_lane || route.points.size()<2 || detour.points.size()<2 ||
+     detour.yielding || detour.approach || detour.departure || detour.crossing ||
+     tracks.size()!=1 || (active() && (at_exit_ || !cruise_))) return false;
+  const V2 start=m.base.xy(),goal=route.points.back().p;
+  if((goal-detour.points.back().p).norm()>.05 || !lane.separates(start,goal,t) ||
+     !safe(m,tracks,t,true)) return false;
+  const auto& o=tracks.front();
+  const V2 axis=(lane.b-lane.a).normalized(),mid=.5*(lane.a+lane.b);
+  const V2 n=std::copysign(1.,(goal-mid).dot(normal(axis)))*normal(axis);
+  const double half=.5*(lane.b-lane.a).norm();
+  const V2 view=(m.sensor.q*V3::UnitZ()).head<2>(),face=o.p-start;
+  const V2 stopped=Eigen::Rotation2Dd(.14*m.omega.z())*view;
+  if(o.id<=0 || o.hits<5 || o.unseen || o.split_axis>=0 ||
+     !(t>=o.stamp && t-o.stamp<.18 && face.norm()<2.55) ||
+     std::abs((o.p-mid).dot(n))>.28 || std::abs((o.p-mid).dot(axis))>half+.30 ||
+     !(stopped.dot(face)>.70*stopped.norm()*face.norm()) ||
+     (mid-start-.25*m.velocity.head<2>()).dot(n)<kRadius+std::max(.48,o.radius)+.16)
+    return false;
+  // Measure the actual intersection on each polyline, independent of
+  // waypoint spacing and of the order in which the ends were observed.
+  const auto margin=[&](const Plan& path){
+    for(size_t i=1;i<path.points.size();++i){
+      const V2 a=path.points[i-1].p-mid,b=path.points[i].p-mid;
+      if(a.dot(n)<0. && b.dot(n)>=0.){
+        const V2 q=a-(b-a)*(a.dot(n)/(b-a).dot(n));
+        return std::abs(q.dot(axis))-half;
+      }
+    }
+    return std::numeric_limits<double>::infinity();
+  };
+  const double old=margin(route);
+  if(!(old>=.90 && old<=2.55 && margin(detour)<.48)) return false;
+  if(!active()){
+    cruise_=true;
+    until_=t+1.15;
+  }
+  return true;
+}
+
 bool RouteHold::wait(const Plan& route,const Plan& detour,const Motion& m,
                      const std::vector<Track>& tracks,double t,bool flat_brake){
   if(!route.crossing || route.crossing->upright() || route.yielding ||
@@ -1142,7 +1481,9 @@ bool RouteHold::wait(const Plan& route,const Plan& detour,const Motion& m,
 Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& g,double t,
                           const std::vector<Track>& peers){
   Command cmd;
+  keep_bearing_=false;
   view_age_.reset();
+  withdrawal_veto_=nullptr;
   const bool after_hold=check_wall_ && phase_==Phase::cross && last_t_>=0. && t-last_t_>.38;
   const double dt=std::clamp(t-last_t_,.003,.055); last_t_=t;
   if(!goal_) return cmd;
@@ -1180,26 +1521,62 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
   if(!g.connected || t-scene.stamp>.36) {
     hold(); detail_="STALE_INPUT";return cmd;
   }
+  if(stopped_observation_){
+    auto& watch=*stopped_observation_;
+    if(phase_==Phase::plan && !near_walls_ && !transit_ && g.raisedForView() &&
+       watch.observe(p,tracks,t) && watch.stamp>=watch.began){
+      departure_=watch.history;
+      departure_.resume(t);
+    }
+    stopped_observation_.reset();
+  }
   if(scan_arc_.active()){
     if(!plan_.parked || near_walls_ || transit_ || !cfg_.sweep) scan_arc_={};
-    else scan_arc_.update(g,t);
+    else{
+      auto stroke=ParkingScan::Stroke::exit;
+      if((parked_>=0. && handoff_.scanned>=2) || scan_arc_.exit.stage>=2)
+        stroke=ParkingScan::Stroke::return_face;
+      else if(phase_==Phase::settle && !handoff_.scanned) stroke=ParkingScan::Stroke::first_face;
+      scan_arc_.update(g,t,stroke);
+    }
   }
   bool withdrawing=false;
+  if(cfg_.field_grade && phase_==Phase::wait && !near_walls_ && !transit_ &&
+     departure_.retainWarning(g,p,t)){
+    // Keep the parked face's closing direction through an interrupted
+    // view. A fresh, raised view and all retreat checks must run again.
+    last_.setZero();
+    withdrawal_veto_="HEAD_RATE";
+    detail_="WAIT_HEAD";
+    return {};
+  }
+  if(detail_=="WAIT_HEAD") detail_.clear();
   if(!near_walls_ && !transit_ && g.raisedForView() &&
      (phase_==Phase::drive || phase_==Phase::dock || phase_==Phase::settle ||
       phase_==Phase::wait || phase_==Phase::plan)){
     if(auto motion=departure_.observe(plan_.parked,p,tracks,t,cfg_.field_grade)){
+      if(cfg_.field_grade) recent_lane_.leaving(*motion,p,t);
       tracks.push_back(*motion);
       if(phase_!=Phase::wait) set(Phase::wait,t);
       detail_="PARKED_MOVED";
       withdrawing=true;
     }
   } else departure_={};
+  if(scan_arc_.interrupted>=0. && !withdrawing &&
+     (phase_==Phase::dock || phase_==Phase::settle)){
+    last_.setZero();still_=parked_=-1.;handoff_={};
+    return {};
+  }
   if(cfg_.field_grade && scan_arc_.active() && plan_.parked &&
      ((phase_==Phase::dock && dock_==Dock::finish) || phase_==Phase::settle) &&
      g.raisedForView() && tracks.size()==1 && v.norm()<.38 &&
      ParkedApproach::aligned(m.base.heading(),m.omega.z()) &&
      recheck_.hold(*plan_.parked,tracks.front(),t)){
+    if(phase_==Phase::settle && last_.isZero() && (requested_-p).norm()<.032){
+      scan_arc_.exit.observe(*plan_.parked,tracks.front(),m,g.joints,t,
+                            parked_>=0.?&handoff_:nullptr);
+      if(scan_arc_.exit.stage) handoff_={};
+    } else scan_arc_.exit={};
     detail_="PARKED_RECHECK";
     still_=parked_=-1.;
     last_.setZero();
@@ -1208,25 +1585,66 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
   if(detail_=="PARKED_RECHECK"){
     recheck_={};detail_.clear();
   }
+  if(scan_arc_.exit.stage){
+    if(phase_!=Phase::settle || !plan_.parked || tracks.size()!=1 ||
+       !last_.isZero() || (requested_-p).norm()>=.032)
+      scan_arc_.exit={};
+    else scan_arc_.exit.observe(*plan_.parked,tracks.front(),m,g.joints,t);
+  }
+  if(cfg_.field_grade && cfg_.sweep && plan_.parked && tracks.size()==1 &&
+     !scan_arc_.active() && !near_walls_ && !transit_ && !g.spinning && g.raisedForView() &&
+     ((phase_==Phase::dock && dock_==Dock::finish) || phase_==Phase::settle) &&
+     ParkedApproach::aligned(m.base.heading(),m.omega.z()))
+    approach_face_.observe(*plan_.parked,tracks.front(),p,t);
+  else approach_face_={};
   // Losing the last view halfway through the stationary dwell must not
   // cause a blind BACK_OFF from an already achieved pose. Never release
   // a nonzero command under this rule. Use the normal stop criteria.
   const auto stopComplete=[&](bool correct,bool tilted){
-    const bool stopped=stable(parked_>=0 && correct && v.norm()<.028 && std::abs(m.omega.z())<.065,.14)
-        && t-parked_>=(tilted?.66:.26);
+    const bool at_rest=parked_>=0 && correct && v.norm()<.028 && std::abs(m.omega.z())<.065;
+    const bool stopped=stable(at_rest,.14) && t-parked_>=(tilted?.66:.26);
     if(!cfg_.field_grade || !plan_.parked || !cfg_.sweep || parked_<0.) return stopped;
     // A stop next to a measured face relinquishes all motion control.
     // Keep observing while the normal speed dwell runs, then release
     // only if the unfiltered edges corroborate a stationary neighbour.
     const bool broad=tracks.size()==1 && handoff_.stationary(*plan_.parked,tracks.front(),parked_,t);
-    const bool ready=scan_arc_.active()?
-        handoff_.reacquired(wrap(g.joints.yaw),g.joints.dyaw,broad):broad;
+    bool frontal=false;
+    // Verify both parties over the same interval of measured rest.
+    // A rolling scan, a resumed correction or a new brake restarts
+    // the five-view check. No result can be sent before both dwells.
+    if(at_rest && !scan_arc_.active() && !g.spinning)
+      frontal=handoff_.head_on.ready(*plan_.parked,tracks,p,
+                                     std::max(parked_,still_),t,approach_face_);
+    else handoff_.head_on={};
+    bool ready=broad || frontal;
+    if(scan_arc_.active()){
+      const bool visible=handoff_.reacquired(wrap(g.joints.yaw),g.joints.dyaw,broad,
+                                            scan_arc_.exit.stage==3);
+      const auto& face=*plan_.parked;
+      double front=0.;
+      if(visible){
+        const auto& strip=tracks.front().strip;
+        front=face.sign>0.?strip.high[face.axis]:-strip.low[face.axis];
+      }
+      ready=handoff_.confirmReturn(visible,front);
+    }
     if(!ready){
       if(stopped) detail_="HANDOFF_VIEW";
       return false;
     }
     if(detail_=="HANDOFF_VIEW") detail_.clear();
     return stopped;
+  };
+  // Explicit cancellation, interruption or lost trust discards all
+  // evidence. Only a successful, verified parking stop can start this
+  // read-only observation, with no drive or independent sweep request.
+  const auto release=[&](){
+    std::optional<ParkingObservation> observation;
+    if(cfg_.field_grade && cfg_.sweep && plan_.parked && !transit_ && !near_walls_ &&
+       tracks.size()==1 && tracks.front().id==plan_.parked->id)
+      observation=ParkingObservation{*plan_.parked,departure_,p,t,tracks.front().stamp};
+    cancel();
+    stopped_observation_=std::move(observation);
   };
   // The tilt watchdog above needs 660 ms. Its zero-only dwell used to
   // expire at 550 ms even while the original track was still valid.
@@ -1236,7 +1654,7 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
      ParkedApproach::aligned(m.base.heading(),m.omega.z()) && plan_.parked->stationaryHold(tracks,t)){
     cmd.rest=true;detail_="PARKED_BRAKE";
     if(stopComplete(true,(m.base.q*V3::UnitZ()).head<2>().norm()>.010)){
-      cmd.success=true;cancel();
+      cmd.success=true;release();
     }
     return cmd;
   }
@@ -1287,12 +1705,50 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
   const auto final_error=(goal_->p-p).norm();
   const V3 up=m.base.q*V3::UnitZ();
   const double xy=up.head<2>().norm();
-  if(cfg_.field_grade && !near_walls_ && !transit_ && xy<.065)
+  // A full route can select a gate many metres in advance. While
+  // still on open ground, keep observing and yielding to traffic.
+  // Exclude the final approach, the interlock and the whole passage.
+  const bool far_gate=transit_ && phase_==Phase::drive && !near_walls_ &&
+      !plan_.approach && !plan_.departure && !plan_.yielding && !limited_spin_ &&
+      left_>3.10 && (transit_->entry-p).squaredNorm()>3.10*3.10;
+  if(delayed_trail_){
+    if(cfg_.field_grade && !near_walls_ && !transit_ && xy<.042 &&
+       recent_lane_.restore(*delayed_trail_,tracks,t)) ++restored_trails_;
+    delayed_trail_.reset();
+  }
+  if(cfg_.field_grade && !near_walls_ && (!transit_ || far_gate) && xy<.065)
     for(const auto& car:tracks) recent_lane_.observe(car,t);
   const Track* const crossing_car=cfg_.field_grade?
       CrossingQueue::conflict(tracks,p,goal_->p,t):nullptr;
-  if(crossing_car && xy<.045 && (goal_->p-crossing_car->p).squaredNorm()<2.8*2.8)
+  if(crossing_car && xy<.045 && (goal_->p-crossing_car->p).squaredNorm()<2.8*2.8){
     crossing_queue_.observe(*crossing_car,t);
+    reversal_.observe(*crossing_car,t);
+  } else if(cfg_.field_grade && !crossing_car && tracks.size()>1 && xy<.045 &&
+            !near_walls_ && !transit_ && !plan_.parked && watch_start_<0.){
+    reversal_.observeNearGoal(tracks,goal_->p,t);
+  }
+  const Track* const near_goal=cfg_.field_grade && watch_start_>=0.?
+      CrossingQueue::watchTarget(tracks,p,goal_->p,t):nullptr;
+  // After a crossing, a dense frontal strip can replace the disk on
+  // one side of a stopped car. Only annotate the local control copy.
+  // A fresh sighting is required on every tick. Neither the track nor
+  // its complete reversal reserve is changed for the next exposure.
+  if(cfg_.field_grade && watch_start_>=0. && !near_walls_ && !transit_ &&
+     !plan_.parked && final_error<1.48 && xy<.040 && goalOffset()<.0001 &&
+     g.raisedForView() && !g.spinning && v.norm()<1.10 &&
+     (phase_==Phase::wait || phase_==Phase::drive || phase_==Phase::plan ||
+      phase_==Phase::settle)){
+    // Continue collecting real exposures during a look at a distant
+    // hazard. A local face may only be applied when that car again
+    // passes the complete conflict or attention check.
+    for(auto& o:tracks){
+      if(o.confirmedFace(t) || o.shapeKnown()) continue;
+      const bool apply=&o==(crossing_car?crossing_car:near_goal);
+      if(!apply && (phase_!=Phase::wait || plan_.error!="GOAL_OCCUPIED" ||
+                    !CrossingQueue::sharedView(tracks,p,o,t))) continue;
+      if(auto face=stopped_edge_.observe(o,p,goal_->p,t); apply && face) o.face=*face;
+    }
+  } else stopped_edge_={};
   const bool tilted=xy>.010;
   const int destination=w_.cell(goal_->p);
   const bool steep=destination>=0 && w_.terrain[destination].slope>.31;
@@ -1631,7 +2087,8 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
   }
   if(clearing_since_>=0.) set(Phase::plan,t);
   const V2 withdrawal=departure_.withdrawalSide(p,t);
-  if(phase_==Phase::wait && !withdrawing && withdrawal.isZero() && t-entered_>.20)
+  if(phase_==Phase::wait && !withdrawing && withdrawal.isZero() && t-entered_>.20 &&
+     (detail_!="CLEAR_PARKING" || t-entered_>1.05))
     set(Phase::plan,t);
   // Reconsider a closing track as soon as another exposure is available.
   // Waiting three frames can commit the chassis to the wrong side of a post.
@@ -1649,12 +2106,18 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
     bend_.reset();
     set(Phase::dock,t);
   };
-  if(route_hold_.active() && scene.stamp<=planned_scan_ && g.raisedForView() && !g.spinning &&
+  if(route_hold_.active() && scene.stamp<=planned_scan_ && g.raisedForView() &&
+     (!g.spinning || route_hold_.atExit()) &&
      route_hold_.safe(m,tracks,t) && !risk(m,V2::Zero(),tracks,t)) return cmd;
   if(phase_==Phase::plan || (phase_==Phase::drive && (yielding || route_hold_.active() ||
       (!tracks.empty() && (t-planned_>.28 || (closing && t-planned_>=.09)))))){
     auto begin=Clock::now();
-    auto next=planner_.plan(p,goal_->p,tracks,t,avoid_,m.base.heading(),goal_->yaw,t-began_);
+    const bool price_traffic=cfg_.field_grade && !transit_ && !near_walls_ &&
+        !plan_.parked && watch_start_<0. && xy<.045 && goalOffset()<.0001;
+    const auto* lane=price_traffic?reversal_.lane(t):nullptr;
+    const auto section=price_traffic && !lane?reversal_.repeatedSection(t):std::nullopt;
+    auto next=planner_.plan(p,goal_->p,tracks,t,avoid_,m.base.heading(),goal_->yaw,
+                            t-began_,section?&*section:lane);
     // A neighbouring parked body can block rotation without covering
     // the requested pose. Keep goal_ unchanged. Use the normal full
     // footprint planner up to the pivot and only slide after alignment.
@@ -1767,7 +2230,7 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
         return true;
       };
       if(level(p) && level(goal_->p) && planner_.spinSegment(p,p+.23*v)){
-        auto step=crossing_queue_.choose(p,v,goal_->p,car,t,cfg_.speed,cfg_.drive_delay,chord);
+        auto step=crossing_queue_.choose(p,v,goal_->p,car,t,cfg_.speed,cfg_.drive_delay,chord,&w_);
         if(!step && final_error>1.45) step=crossing_queue_.shelter(p,v,car,t);
         // After clearing a repeatedly observed lane, the destination
         // may still be inside its reversal reserve. Keep the car and
@@ -1790,13 +2253,53 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
               step=CrossingQueue::Step{end,look,false};
           }
         }
+        // A short, parallel approach can use six recent face exposures
+        // even when the final incoming velocity is poorly conditioned.
+        // The same live crossing planner checks the complete chord.
+        if(!step && next.error=="GOAL_OCCUPIED" && tracks.size()==1){
+          const auto slide=CrossingQueue::alongFace(p,v,goal_->p,car,t);
+          if(slide && chord(slide->end)) step=slide;
+        }
         if(step && CrossingQueue::conflict(tracks,p,step->end,t)==crossing_car){
           auto leg=planner_.crossingStep(p,step->end,goal_->p,tracks,t);
           if(leg.valid()){
             leg.bypassing=step->across;
             if(step->across) crossing_queue_.crossing(step->end,p,t);
             else if(final_error>1.45) crossing_queue_.shoulder(step->end);
-            watch_=CrossingWatch{step->end,step->look};
+            watch_=CrossingWatch{step->end,step->look,false,step->prepare};
+            next=std::move(leg);
+          }
+        }
+      }
+    }
+    // No single-car opening is available. A blocked destination can
+    // still have a short waiting line on this side of the traffic.
+    // Verify the entire straight segment with the real goal reserved,
+    // then ask the ordinary planner for that same leg with all tracks.
+    if(cfg_.field_grade && cfg_.sweep && cfg_.prefer_level && !cfg_.shortest &&
+       watch_start_>=0. && next.error=="GOAL_OCCUPIED" && !crossing_car &&
+       !plan_.parked && !near_walls_ && !transit_ && goalOffset()<.0001 &&
+       !withdrawing && withdrawal.isZero() && g.raisedForView() && !g.spinning &&
+       xy<.040 && roomToSpin() && planner_.spinSegment(p,p+.22*v)){
+      if(auto stage=CrossingQueue::parallelWait(p,v,goal_->p,tracks,t)){
+        const V2 delta=stage->end-p;
+        const int start=w_.cell(p);
+        bool level=start>=0 && planner_.spinSegment(p,stage->end) &&
+                   scene.departureAge(delta,t)<.34;
+        for(int i=0;level && i<=12;++i){
+          const V2 q=p+(double(i)/12.)*delta;
+          const int k=w_.cell(q);
+          level=k>=0 && w_.terrain[k].slope<.045 &&
+                std::abs(w_.terrain[k].z-w_.terrain[start].z)<.025 &&
+                CrossingQueue::levelWheels(w_,q);
+        }
+        if(level){
+          auto leg=planner_.plan(p,stage->end,tracks,t,avoid_,m.base.heading(),m.base.heading(),t-began_);
+          if(leg.valid() && !leg.crossing && !leg.yielding && !leg.approach && !leg.departure &&
+             leg.points.back().s<=delta.norm()+.001 && planner_.spinSegment(p,stage->end)){
+            leg.yielding=true;
+            leg.lane.reset();
+            watch_=CrossingWatch{stage->end,stage->look,true};
             next=std::move(leg);
           }
         }
@@ -1805,7 +2308,7 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
     plan_ms=elapsed(begin)*1000;
     ++replans;planned_=t;planned_scan_=scene.stamp;
     const auto level_brake=[&](){
-      if(!cfg_.field_grade || next.estimate-plan_.estimate<4. || tracks.empty() ||
+      if(!cfg_.field_grade || tracks.empty() ||
          xy>.040 || !planner_.spinSegment(p,p+.25*v)) return false;
       for(int i=0;i<=10;++i){
         const int j=w_.cell(p+(.025*i)*v);
@@ -1814,9 +2317,26 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
       }
       return true;
     };
+    if(lane && plan_.around_lane && phase_==Phase::drive && !limited_spin_ &&
+       !withdrawing && withdrawal.isZero() && g.raisedForView() && !g.spinning &&
+       level_brake() && !risk(m,V2::Zero(),tracks,t) &&
+       route_hold_.checkLane(plan_,next,*lane,m,tracks,t)){
+      detail_="CHECK_LANE";
+      last_.setZero();
+      return cmd;
+    }
+    if(cfg_.field_grade && cfg_.sweep && phase_==Phase::drive && !transit_ &&
+       !near_walls_ && !cfg_.shortest && g.raisedForView() && view_wait_>=0. &&
+       xy<.040 && last_.norm()<.20 && next.crossing && !risk(m,V2::Zero(),tracks,t) &&
+       planner_.fixedHeading(p,p+.24*v,m.base.heading()) &&
+       route_hold_.checkReversal(plan_,next,m,tracks,t,view_wait_)){
+      detail_="CHECK_REVERSAL";
+      last_.setZero();
+      return cmd;
+    }
     if(phase_==Phase::drive && transit_ && !near_walls_ && !cfg_.shortest &&
        g.raisedForView() && !g.spinning && !risk(m,V2::Zero(),tracks,t) &&
-       route_hold_.wait(plan_,next,m,tracks,t,level_brake())){
+       route_hold_.wait(plan_,next,m,tracks,t,next.estimate-plan_.estimate>=4. && level_brake())){
       detail_="WAIT_ROUTE";
       view_wait_=-1.;last_.setZero();
       return cmd;
@@ -1942,6 +2462,20 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
       // to keep both the neighbour and our own side of its lane in view.
       // This is only an observation target and a candidate side-step.
       // Movement still requires a measured view and a swept stop.
+      const auto leaving=cfg_.field_grade && cfg_.sweep && !near_walls_ && !transit_ &&
+          !withdrawing && g.raisedForView() && t>=g.joints.t && t-g.joints.t<.040 &&
+          std::abs(g.joints.dyaw)<=1.90 && xy<.04 && v.norm()<1.12 &&
+          (plan_.error=="GOAL_OCCUPIED" || plan_.error=="START_OCCUPIED")?
+          departure_.exit(p,goal_->p,tracks,t,last_):std::nullopt;
+      if(leaving && !limited_spin_ && !leaving->diagonal() && withdrawal.isZero() &&
+         planner_.spinSegment(p,p+.23*v)){
+        const V2 look=p-leaving->outward+.64*leaving->side;
+        if(auto rate=CrossingWatch{p,look}.rate(m)){
+          cmd.yaw_rate=spin_command_=std::clamp(*rate-g.joints.dyaw,-2.35,2.35);
+          if(v.norm()<.75 && clear_side.isZero())
+            clear_side=.62*leaving->side;
+        }
+      }
       if(cfg_.field_grade && cfg_.sweep && !limited_spin_ && !near_walls_ && !transit_ &&
          !withdrawing && withdrawal.isZero() && clear_side.isZero() &&
          g.raisedForView() && t>=g.joints.t && t-g.joints.t<.040 &&
@@ -1955,11 +2489,18 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
           }
         }
       }
+      // YIELD may still be the last manoeuvre when a fresh scan
+      // interrupts it. Report the deepest check actually reached on
+      // this tick without re-running or changing any of the rollouts.
+      bool offered=false,on_side=false,observed=false;
       const auto allowed=[&](const V2& candidate){
         const double freshness=v.dot(candidate)>.23?.73:.45;
-        return candidate.dot(withdrawal)>=-1.e-6 &&
-               (!cfg_.sweep || scene.blindTime(candidate,t)<freshness) &&
-               !risk(m,candidate,tracks,t);
+        offered=true;
+        if(!(candidate.dot(withdrawal)>=-1.e-6)) return false;
+        on_side=true;
+        if(cfg_.sweep && !(scene.blindTime(candidate,t)<freshness)) return false;
+        observed=true;
+        return !risk(m,candidate,tracks,t);
       };
       // A clipped corner can swing the measured velocity towards us and
       // make a straight retreat look optimal. Prefer to clear the lane
@@ -1984,29 +2525,85 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
           return u.dot(withdrawal)>=.55*u.norm() && allowed(u);
         });
       if(!near_walls_ && yield.isZero()) yield=planner_.yieldVelocity(p,v,tracks,t,allowed);
+      if(cfg_.field_grade && (withdrawing || !withdrawal.isZero()) && yield.isZero())
+        withdrawal_veto_=observed?"BRAKING":on_side?"VIEW":offered?"SIDE":"NO_CANDIDATE";
       if(!yield.isZero()){
         detail_="YIELD";cmd.world=yield;
+        if(cfg_.field_grade && cfg_.sweep && limited_spin_ && !g.spinning &&
+           !near_walls_ && !plan_.parked && !leaving && !withdrawing && withdrawal.isZero() &&
+           (!transit_ || (transit_->entry-p).norm()>3.10) && final_error>2.80 &&
+           g.raisedForView() && std::abs(wrap(g.joints.yaw))<.05 &&
+           std::abs(g.joints.dyaw)<.45 && t>=g.joints.t && t-g.joints.t<.040 &&
+           scene.blindTime(yield,t)<.45 && TrafficView::holdYieldView(m,yield,tracks,t)){
+          keep_bearing_=true;
+          detail_="YIELD_IN_VIEW";
+        }
         if(withdrawing || !withdrawal.isZero()) cmd.yaw_rate=spin_command_=0.;
         else if(cfg_.field_grade && cfg_.sweep && !limited_spin_ && !g.spinning &&
-                g.raisedForView() && xy<.045 && planner_.spinSegment(p,p+.24*v)){
-          if(auto rate=TrafficView::retreat(m,yield,tracks,t)) cmd.yaw_rate=spin_command_=*rate;
+                g.raisedForView() && xy<.045){
+          const bool turn_clear=planner_.spinSegment(p,p+.24*v);
+          if(auto rate=TrafficView::retreat(m,yield,tracks,t,turn_clear,cmd.yaw_rate)){
+            cmd.yaw_rate=spin_command_=*rate;
+            if(!turn_clear) detail_="YIELD_BRAKE_YAW";
+          }
         }
-      } else if(!clear_side.isZero() && scene.blindTime(clear_side,t)<.30 &&
+      } else if(!clear_side.isZero() && !(leaving && leaving->diagonal()) &&
+                scene.blindTime(clear_side,t)<.30 &&
                 planner_.spinSegment(p,p+.16*v+.30*clear_side) &&
                 planner_.spinSegment(p,p+.16*v) && allowed(clear_side)){
-        detail_="CLEAR_SIDE";cmd.world=clear_side;
-      } else if(plan_.error=="START_OCCUPIED" && v.norm()<.50){
+        detail_=leaving?"CLEAR_PARKING":"CLEAR_SIDE";cmd.world=clear_side;
+      } else if(plan_.error=="START_OCCUPIED" && v.norm()<((leaving && leaving->handoff)?.92:.50)){
+        // A lateral pass can briefly inflate the start mask. Only
+        // postpone a discretionary back-off after all emergency
+        // withdrawals have been considered. No spin or translation.
+        if(cfg_.field_grade && cfg_.sweep && watch_start_>=0. && !near_walls_ && !transit_ &&
+           !withdrawing && withdrawal.isZero() && !leaving && clear_side.isZero() &&
+           tracks.size()==1 && !g.spinning && g.raisedForView() && xy<.038 &&
+           std::abs(m.omega.z())<.38 && last_.norm()<.12 && final_error>1.45 &&
+           w_.clear(p)>kRadius+.08 && w_.clear(p+.20*v)>kRadius+.08 &&
+           planner_.spinClear(p) && planner_.spinClear(p+.20*v) &&
+           !risk(m,V2::Zero(),tracks,t) &&
+           crossing_queue_.recheckShoulder(p,v,(m.sensor.q*V3::UnitZ()).head<2>(),tracks.front(),t)){
+          keep_bearing_=true;
+          spin_command_=0.;
+          last_.setZero();
+          detail_="RECHECK_SHOULDER";
+          return {};
+        }
+        const V2 side=cfg_.field_grade && !near_walls_ && !transit_?
+            recent_lane_.escapeSide(p,t):V2::Zero();
         const auto visible=[&](const V2& u){
-          return u.dot(withdrawal)>=-1.e-6 && (!cfg_.sweep || scene.blindTime(u,t)<.52)
+          return u.dot(withdrawal)>=-1.e-6 && u.dot(side)>=-1.e-6 &&
+                 (!cfg_.sweep || scene.blindTime(u,t)<.52)
                  && !risk(m,u,tracks,t);
         };
         // If the best withdrawal is behind the tilted scanner, keep
         // searching the observed side instead of rejecting the whole
         // escape. Preserve the original single-choice gate in driver.
-        const V2 retreat=cfg_.field_grade?planner_.escape(p,goal_->p,tracks,t,visible):
-                                          planner_.escape(p,goal_->p,tracks,t);
+        V2 retreat=V2::Zero();
+        if(leaving){
+          const auto checked=[&](const V2& u){
+            return leaving->accepts(u) && scene.blindTime(u,t)<.45 && visible(u);
+          };
+          retreat=planner_.escape(p,goal_->p,tracks,t,checked,leaving->diagonal()?1.06:.72,v);
+        }
+        const bool handoff=leaving && leaving->handoff && !retreat.isZero();
+        if(retreat.isZero() && v.norm()<.50){
+          // Do not back into a pocket that requires a fixed yaw while
+          // the chassis is still sweeping. Emergency withdrawals and
+          // the guarded handoff above retain their own rollouts.
+          const bool sweeping=cfg_.field_grade && cfg_.sweep && !limited_spin_ &&
+              !near_walls_ && !transit_ && !leaving && !withdrawing && withdrawal.isZero() &&
+              !risk(m,V2::Zero(),tracks,t);
+          const auto checked=[&](const V2& u){
+            return visible(u) && (!sweeping || planner_.backoffSweep(p,v,u));
+          };
+          retreat=cfg_.field_grade?planner_.escape(p,goal_->p,tracks,t,checked):
+                                    planner_.escape(p,goal_->p,tracks,t);
+        }
         if(!retreat.isZero() && visible(retreat)){
-          detail_="BACK_OFF";cmd.world=retreat;
+          detail_=handoff?"LEAVE_PARKING":"BACK_OFF";cmd.world=retreat;
+          if(handoff) cmd.yaw_rate=spin_command_=0.;
         }
       }
       if(cfg_.field_grade && cfg_.sweep && !limited_spin_ && !near_walls_ && !transit_ &&
@@ -2016,26 +2613,72 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
         if(auto rate=ParkingView::interruptedStop(m,*goal_,tracks,t))
           cmd.yaw_rate=spin_command_=*rate;
       }
+      if(cfg_.field_grade && cfg_.sweep && watch_start_>=0. && !near_goal &&
+         !limited_spin_ && !near_walls_ && !transit_ && !plan_.parked && !g.spinning &&
+         g.raisedForView() && xy<.04 && plan_.error=="GOAL_OCCUPIED" &&
+         final_error>.10 && final_error<1.48 && tracks.size()>1 &&
+         v.norm()<.20 && last_.norm()<.25 && cmd.world.isZero() &&
+         withdrawal.isZero() && !withdrawing && roomToSpin() &&
+         planner_.spinSegment(p,p+.20*v)){
+        if(auto group=CrossingQueue::groupView(tracks,p,goal_->p,t)){
+          if(auto rate=CrossingWatch{p,*group}.rate(m)) cmd.yaw_rate=spin_command_=*rate;
+        } else for(const auto& o:tracks){
+          if(auto look=CrossingQueue::sharedView(tracks,p,o,t)){
+            if(auto rate=CrossingWatch{p,*look}.rate(m)) cmd.yaw_rate=spin_command_=*rate;
+            break;
+          }
+        }
+      }
+      if(near_goal && cfg_.sweep && !limited_spin_ && !near_walls_ && !transit_ &&
+         !plan_.parked && plan_.error=="GOAL_OCCUPIED" && !g.spinning &&
+         g.raisedForView() && xy<.035 && cmd.world.isZero() && cmd.yaw_rate==spin_rate_ &&
+         !withdrawing && withdrawal.isZero() && clear_side.isZero() && !leaving){
+        if(auto rate=TrafficView::brakingAtGoal(m,goal_->p,*near_goal,t,spin_rate_);
+           rate && roomToSpin() && planner_.spinSegment(p,p+.25*v) &&
+           !risk(m,V2::Zero(),tracks,t)){
+          cmd.yaw_rate=spin_command_=*rate;
+        }
+      }
       // A vehicle can be stopped at the far side of the crossing,
       // keeping the last part of the route occupied. Point the low
       // sector into that opening instead of requesting another sweep.
       if(cfg_.field_grade && watch_start_>=0. && plan_.error=="GOAL_OCCUPIED" &&
-         !limited_spin_ && !near_walls_ && !transit_ && tracks.size()==1 &&
+         !limited_spin_ && !near_walls_ && !transit_ && (tracks.size()==1 || near_goal) &&
          !plan_.parked && v.norm()<.52 && xy<.04 && g.raisedForView() && !g.spinning &&
          last_.norm()<.25 && cmd.world.isZero() && planner_.spinSegment(p,p+.20*v) &&
-         final_error<1.55 && final_error>.24 && roomToSpin()){
-        const auto& car=tracks.front();
+         final_error<1.55 && final_error>(near_goal?.10:.24) && roomToSpin()){
+        const auto& car=near_goal?*near_goal:tracks.front();
         const V2 move=goal_->p-p,face=car.p-p;
         if(car.id>0 && car.hits>=6 && !car.unseen && car.radius>=.32 &&
            t>=car.stamp && t-car.stamp<=.55 && face.dot(move)>.12*face.norm()*final_error){
-          const V2 look=p+move.normalized()+face.normalized();
+          const V2 middle=p+move.normalized()+face.normalized();
+          const V2 look=near_goal && final_error>.55?
+              CrossingQueue::departureView(p,move,car,t).value_or(middle):middle;
           if(auto rate=CrossingWatch{p,look}.rate(m)) cmd.yaw_rate=spin_command_=*rate;
         }
       }
     }
+    if(!cmd.world.isZero()) withdrawal_veto_=nullptr;
+    if(cfg_.field_grade && cfg_.sweep && !near_walls_ && !transit_ && plan_.parked &&
+       tracks.size()==1 && g.raisedForView() && cmd.world.isZero() &&
+       (detail_=="PARKED_CLEARANCE" || detail_=="PARKED_MOVED") &&
+       ParkingView::holdAlignment(*plan_.parked,tracks.front(),m,entered_,t)){
+      cmd.yaw_rate=spin_command_=0.;
+      keep_bearing_=true;
+    }
+    if(cfg_.field_grade && limited_spin_ && watch_start_>=0. && !near_walls_ &&
+       !transit_ && plan_.error=="START_OCCUPIED" && tracks.size()==1 &&
+       !g.spinning && g.raisedForView() && cmd.world.isZero() && v.norm()<.35 &&
+       std::abs(m.omega.z())<1.60 && !withdrawing && withdrawal.isZero()){
+      keep_bearing_=crossing_queue_.keepBearing(p,(m.sensor.q*V3::UnitZ()).head<2>(),
+                                                tracks.front(),t);
+      if(keep_bearing_) detail_="CHECK_CROSSING";
+    }
     last_=cmd.world;
     return cmd;
   }
+  std::optional<ParkingView::Watch> pivot_view;
+  if(detail_=="PIVOT_PARALLEL") detail_.clear();
   if(phase_==Phase::dock){
     // The short, level pocket behind a diagonal gap may have just one
     // place to rotate. Approach it at the arrival yaw, rotate there,
@@ -2060,10 +2703,19 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
     if(!g.raisedForView() || (g.spinning && !dock_sweep_ &&
        (!scan_arc_.active() || detail_=="WATCH_ESCAPE"))){last_.setZero();return cmd;}
     if(plan_.parked && dock_==Dock::approach){
-      const auto watch=ParkingView::approach(m,*plan_.parked,tracks,t);
+      // A reversal reservation can clear just after entering DOCK.
+      // Re-evaluate the frontal view while braking on the last chord.
+      // A narrow bay still requires the original fixed approach yaw.
+      const bool frontal=cfg_.field_grade && cfg_.sweep && !near_walls_ && !transit_ &&
+          !g.spinning && std::abs(g.joints.yaw)<.06 && xy<.04 && v.norm()<.66 &&
+          (turn_point_-p).norm()<.26 && roomToSpin() &&
+          planner_.spinSegment(p,turn_point_) && planner_.spinSegment(p,p+.25*v);
+      const auto watch=ParkingView::approach(m,*plan_.parked,tracks,t,
+                                             frontal?std::optional{goal_->yaw}:std::nullopt);
       if(!watch || watch->speed<=0.){
         set(Phase::wait,t);last_.setZero();detail_="PARKED_CLEARANCE";return {};
       }
+      if(watch->aligning) pivot_view=watch;
     }
     const V2 destination=dock_==Dock::finish?goal_->p:turn_point_;
     const double distance=(destination-p).norm();
@@ -2174,6 +2826,32 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
         offset_=.65*offset_+.35*obs.offset;
     }
     cmd.world=follow(m);
+    if(watch_ && watch_->prepare && plan_.yielding && !plan_.bypassing){
+      // A shoulder adjustment is never a crossing authorization.
+      // Issue only a slow, observed stop with room for brake drift.
+      const V2 move=watch_->stop-p;
+      if(!crossing_car || t-crossing_car->stamp>.16 || cmd.world.dot(move)<=0. ||
+         scene.departureAge(move,t)>=.30 || !g.raisedForView() || g.spinning ||
+         !planner_.spinSegment(p,p+.20*v) || !roomToSpin()){
+        cmd.world.setZero();
+      } else {
+        cmd.world=bounded(cmd.world,std::min(.42,3.4*move.norm()));
+        detail_="PREPARE_CROSSING";
+      }
+    }
+    if(watch_ && watch_->parallel && plan_.yielding){
+      // Stay below the speed used by the next exposure's braking
+      // check. A missing or changed lane cannot renew the side step.
+      const V2 move=watch_->stop-p;
+      const auto fresh=CrossingQueue::parallelWait(p,v,goal_->p,tracks,t);
+      if(!fresh || cmd.world.dot(move)<=0. || scene.departureAge(move,t)>=.34 ||
+         (fresh->end-p).dot(move)<.98*(fresh->end-p).norm()*move.norm()){
+        cmd.world.setZero();
+      } else {
+        cmd.world=bounded(cmd.world,std::min(.54,2.4*move.norm()));
+        detail_="ALONG_CROSSING";
+      }
+    }
     if(cfg_.field_grade && watch_ && plan_.yielding && !plan_.bypassing && !near_walls_ &&
        !transit_ && crossing_car && !g.spinning && g.raisedForView() && xy<.043 &&
        v.norm()<.35 && roomToSpin() && planner_.spinSegment(p,p+.23*v)){
@@ -2192,6 +2870,17 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
        !limited_spin_ && view_wait_<0. && left_<=1.48 && xy<.040 &&
        g.raisedForView() && !g.spinning && (!transit_ || !transit_->upright()))
       cmd.world=straightStop(m,cmd.world);
+    // Closing on a just-confirmed near face at full speed can shed
+    // that observation in one exposure. Keep the drive within the
+    // range of the stationary edge monitor through the last metre.
+    if(near_goal && near_goal->confirmedFace(t) && !near_goal->shapeKnown() &&
+       near_goal->face.last==near_goal->stamp && t-near_goal->stamp<=.16 &&
+       !transit_ && !plan_.parked && !plan_.yielding && !plan_.bypassing &&
+       !plan_.approach && !plan_.departure && !near_walls_ && !limited_spin_ &&
+       xy<.040 && final_error<.94 && (goal_->p-p).dot(cmd.world)>0. &&
+       near_goal->faceSeparation(goal_->p)<kRadius+.19 &&
+       near_goal->faceSeparation(p)>near_goal->faceSeparation(goal_->p))
+      cmd.world=bounded(cmd.world,.85);
     // On the last metre of a steep landing both axles must settle on
     // their new support before the stop controller can estimate load.
     // Finish the last turn early and bound downhill approach energy.
@@ -2712,6 +3401,19 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
             if(auto rate=CrossingWatch{p,p+look}.rate(m)) cmd.yaw_rate=*rate;
           }
         }
+        // A normal route can replace a bypass while one flank of its
+        // final chord is still blind. Keep the same car in view for a
+        // few exposures, then fall back to the unmodified sweep. Both
+        // flanks and the centre still require real returns.
+        if(near_goal && !transit_ && !near_walls_ && (!plan_.approach || plan_.parked) &&
+           !plan_.departure && !plan_.yielding && !plan_.bypassing && !limited_spin_ &&
+           current_room && !centred_view && g.raisedForView() && !g.spinning &&
+           xy<.040 && final_error<1.48 && t-view_wait_<.68 && v.norm()<.18 &&
+           roomToSpin() && planner_.spinSegment(p,p+.24*v)){
+          if(auto look=CrossingQueue::departureView(p,cmd.world,*near_goal,t,
+                                                    plan_.parked?&*plan_.parked:nullptr))
+            if(auto rate=CrossingWatch{p,*look}.rate(m)) cmd.yaw_rate=*rate;
+        }
         cmd.world=regulate(m,centred_view?turn_point_:hold_point_,.18);
         if(risk(m,cmd.world,tracks,t)) cmd.world.setZero();
         last_=cmd.world;spin_command_=cmd.yaw_rate;return cmd;
@@ -2720,14 +3422,26 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
       if(blind>.72) cmd.world=bounded(cmd.world,std::max(.48,1.65-1.1*(blind-.72)));
       if(detail_=="WAIT_VIEW") detail_.clear();
     }
+    if(detail_=="PIVOT_VIEW") detail_.clear();
     if(plan_.parked && !transit_ && !plan_.yielding && left_<2.65){
-      const auto watch=ParkingView::approach(m,*plan_.parked,tracks,t);
+      const bool frontal=cfg_.field_grade && cfg_.sweep && !near_walls_ && !limited_spin_ &&
+          plan_.approach && left_<1. && g.raisedForView() && !g.spinning &&
+          std::abs(g.joints.yaw)<.06 && xy<.04 && v.norm()<1.20 && roomToSpin() &&
+          planner_.spinSegment(p,*plan_.approach) && planner_.spinSegment(p,p+.25*v);
+      const bool returning=cfg_.field_grade && cfg_.sweep && !near_walls_ && !limited_spin_ &&
+          !g.spinning && g.raisedForView() && xy<.04 && std::abs(g.joints.dyaw)>.32 &&
+          roomToSpin() && planner_.spinSegment(p,p+.25*v);
+      const auto watch=ParkingView::approach(m,*plan_.parked,tracks,t,
+                                             frontal?std::optional{goal_->yaw}:std::nullopt,
+                                             returning?&g.joints:nullptr);
       if(!watch){
         set(Phase::wait,t);last_.setZero();detail_="PARKED_MOVED";return {};
       }
       if(!limited_spin_ && g.raisedForView() && !g.spinning){
         cmd.yaw_rate=watch->rate;
         capture_view=true;
+        if(watch->aligning && detail_.empty())
+          detail_=watch->parallel?"PIVOT_PARALLEL":"PIVOT_VIEW";
       }
       cmd.world=bounded(cmd.world,watch->speed);
       if(watch->speed<=0.){
@@ -3432,6 +4146,20 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
         cfg_.field_grade && cfg_.drive_delay<=.020?cfg_.drive_delay:0.);
     const V2 load=flat?observed:V2::Zero();
     bool hold_drift=false;
+    if(cfg_.field_grade && level_edge && parked_<0. && !near_walls_ && !transit_ &&
+       !plan_.parked && !step && !incline && xy<.030 && heading_error<.040 &&
+       std::abs(m.omega.z())<.16 && t-entered_<1.85){
+      const bool brake_only=!distantOnly(goal_->p);
+      const auto adjust=ArrivalDrift::edge(goal_->p-requested_,goal_->p-p,v,
+                                            last_,cmd.world,cfg_.drive_delay,brake_only);
+      if(adjust && planner_.fixedHeading(p,goal_->p,m.base.heading()) &&
+         planner_.fixedHeading(p,p+.14*adjust->request,m.base.heading()) &&
+         !risk(m,adjust->request,tracks,t)){
+        cmd.world=adjust->request;
+        hold_drift=adjust->hold;
+        if(brake_only && detail_.empty()) detail_="EDGE_BRAKE";
+      }
+    }
     if(coast && heading_error<.16){
       const auto adjust=ArrivalDrift::pick(goal_->p-p,v,last_,cmd.world,observed,
                                            stop_load_.age,cfg_.drive_delay);
@@ -3489,7 +4217,7 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
                     ((!heading_ok || requested_error>.031) && t-parked_>.63))) parked_=-1;
     if(parked_>=0 && !level_stop_) {cmd.world.setZero();cmd.rest=true;}
     if(stopComplete(heading_ok && requested_error<.032,tilted)){
-      cmd.world.setZero(); cmd.success=true;cmd.rest=true; cancel();return cmd;
+      cmd.world.setZero(); cmd.success=true;cmd.rest=true; release();return cmd;
     }
   }
   if(phase_==Phase::drive || phase_==Phase::settle || phase_==Phase::align ||
@@ -3623,37 +4351,95 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
        (grade_turn_ || stalled_>=0.))
       releaseAtGrade(m,scene,t,cmd);
     else grade_turn_.reset();
-    if(detail_=="TRAFFIC_VIEW") detail_.clear();
+    if(detail_=="TRAFFIC_VIEW" || detail_=="LANE_VIEW" || detail_=="RETREAT_VIEW" ||
+       detail_=="CHECK_AHEAD")
+      detail_.clear();
     if(cfg_.field_grade && phase_==Phase::drive && !plan_.parked &&
-       !tracks.empty() && !cmd.rest && cmd.world.norm()>.12){
+       !cmd.rest && cmd.world.norm()>.12){
+      const double latency=cfg_.drive_delay+std::clamp(t-m.t,0.,.06);
+      const bool check_lane=cfg_.sweep && !near_walls_ && (!transit_ || far_gate) && !watch_ &&
+          !plan_.bypassing && !plan_.approach && !plan_.departure && !plan_.yielding &&
+          !grade_turn_ && xy<.042 && final_error>2.80;
+      bool ahead=false;
+      const auto blind_lane=check_lane?
+          recent_lane_.blindApproach(p,v,cmd.world,tracks,t,latency,&ahead):std::nullopt;
+      const auto enters=[&](const Track& o,const V2& step){
+        return (!transit_ || far_gate) && !plan_.bypassing && !watch_ && final_error>2.80 &&
+               recent_lane_.entering(o,p,v,step,t,latency);
+      };
+      // On a fast change of route a second brake can be needed one
+      // scan later. Reserve a level stopping disk before a close pass.
+      // A stale track can veto an approach here, never enable one.
+      const bool pocket=cfg_.sweep && !near_walls_ && !transit_ && !watch_ &&
+          !plan_.bypassing && !plan_.approach && !plan_.departure && !plan_.yielding &&
+          final_error>2.80 && v.norm()>.44 && xy<.042 &&
+          w_.clear(p)>kRadius+.060 && w_.clear(p)<kRadius+.48 && planner_.spinClear(p) &&
+          std::any_of(tracks.begin(),tracks.end(),[&](const Track& o){
+            const double age=t-o.stamp;
+            return o.id>0 && o.hits>=6 && o.moving_stamp>=0. && t-o.moving_stamp<1.42 &&
+                age>=0. && age<=.69 && !o.unseen && o.radius>=.29 &&
+                (o.p-p).norm()<2.24 && (o.position(t)-p).norm()>kRadius+o.radius+.24;
+          });
+      const auto pocketBrake=[&](const V2& step){
+        if(!pocket) return false;
+        const V2 coast=p+(.14+cfg_.drive_delay+std::clamp(t-m.t,0.,.06))*v;
+        const V2 q=coast+.16*step;
+        return w_.clear(q)<kRadius+.095 && w_.clear(q)+.028<w_.clear(p) &&
+               w_.clear(q)<w_.clear(coast)+.001 &&
+               (!planner_.spinSegment(p,q) || !planner_.tightPivot(q,.035));
+      };
       const auto blind=[&](const V2& step){
+        if(pocketBrake(step)) return true;
         return std::any_of(tracks.begin(),tracks.end(),[&](const auto& o){
-          const double latency=cfg_.drive_delay+std::clamp(t-m.t,0.,.06);
-          return (!transit_ && !plan_.bypassing && !watch_ && final_error>2.80 &&
-                  recent_lane_.entering(o,p,v,step,t,latency)) ||
-                 TrafficView::closingBlind(m,o,step,t,latency) ||
+          return enters(o,step) || TrafficView::closingBlind(m,o,step,t,latency) ||
                  TrafficView::reversal(m,o,step,t,latency);
         });
       };
-      const bool slowing=blind(cmd.world);
+      const bool slowing=blind_lane || blind(cmd.world);
       const bool close=std::any_of(tracks.begin(),tracks.end(),[&](const Track& o){
         return o.id>0 && !o.unseen && o.hits>=5 && t-o.stamp<.25 &&
                o.radius>=.32 && (p-o.p).squaredNorm()<2.30*2.30;
       });
-      if(cfg_.sweep && (slowing || close || v.norm()>.60) && !limited_spin_ && !near_walls_ &&
+      const auto outward=check_lane && !slowing && scene.blindTime(cmd.world,t)<.30?
+          TrafficView::outwardBrake(m,cmd.world,tracks,t):std::nullopt;
+      if(cfg_.sweep && (slowing || close || outward || v.norm()>.60) && !limited_spin_ && !near_walls_ &&
          !grade_turn_ && !plan_.yielding && !plan_.approach && xy<.045 &&
          g.raisedForView() && !g.spinning && left_>(transit_?2.35:1.25) &&
          roomToSpin() && planner_.spinSegment(p,p+.30*v)){
-        if(auto rate=TrafficView::rate(m,cmd.world,tracks,t)) cmd.yaw_rate=*rate;
+        // Before the gate a bend can momentarily turn the velocity
+        // away from the observed lane. Retain the low view of a car
+        // whose own measured trail vetoed the crossing.
+        std::optional<V2> look=blind_lane;
+        if(far_gate && slowing && !look){
+          const auto id=std::find_if(tracks.begin(),tracks.end(),[&](const Track& o){
+            return enters(o,cmd.world);
+          });
+          if(id!=tracks.end()) look=id->p;
+        }
+        auto rate=look?CrossingWatch{p,*look}.rate(m):TrafficView::rate(m,cmd.world,tracks,t);
+        if(!rate && !look && outward) rate=outward;
+        if(!rate && !look && far_gate && slowing && tracks.size()>1 && v.norm()<.95){
+          if(auto both=CrossingQueue::brakingView(tracks,p,cmd.world,t))
+            rate=CrossingWatch{p,*both}.rate(m);
+        }
+        if(!rate && !look && plan_.around_lane && !transit_ && !watch_ && tracks.size()==1){
+          const auto* lane=reversal_.lane(t);
+          if(lane && lane->separates(p,goal_->p,t)){
+            if(auto both=CrossingQueue::detourView(*lane,tracks.front(),p,cmd.world,t))
+              rate=CrossingWatch{p,*both}.rate(m);
+          }
+        }
+        if(rate) cmd.yaw_rate=*rate;
       }
       if(slowing){
         const V2 initial=cmd.world;
         cmd.world.setZero();
-        for(double f:{.75,.5,.25}) if(!blind(f*initial)){
+        for(double f:{.75,.5,.25}) if(!blind(f*initial) &&
+            (!blind_lane || !recent_lane_.blindApproach(p,v,f*initial,tracks,t,latency))){
           cmd.world=f*initial;
           break;
         }
-        detail_="TRAFFIC_VIEW";
+        detail_=ahead?"CHECK_AHEAD":blind_lane?"LANE_VIEW":"TRAFFIC_VIEW";
       }
     }
     if(phase_==Phase::drive && watch_ && plan_.yielding && view_wait_<0. && !cmd.rest &&
@@ -3663,6 +4449,33 @@ Command Navigator::update(const Motion& m,const Perception& scene,const Gimbal& 
         cmd.yaw_rate=*rate;
         if(detail_=="YIELD_CROSSING") detail_="WATCH_CROSSING";
       }
+    }
+    // A new path can invalidate the exit command without putting the
+    // chassis outside the lane. Preserve observation while braking or
+    // following that new path. Never override a turn, a sweep, or the
+    // sensor and obstacle checks on the chosen velocity.
+    if(cfg_.field_grade && cfg_.sweep && phase_==Phase::drive && !transit_ &&
+       crossing_queue_.observingExit(t) && crossing_car && !capture_view &&
+       !limited_spin_ && !near_walls_ && !hold_travel_heading && !grade_turn_ &&
+       !plan_.parked && !plan_.approach && !plan_.departure && !cmd.rest &&
+       view_wait_<0. && xy<.040 && g.raisedForView() && !g.spinning &&
+       roomToSpin() && planner_.spinSegment(p,p+.23*v)){
+      if(auto look=crossing_queue_.retreatView(p,v,cmd.world,*crossing_car,t)){
+        if(auto rate=CrossingWatch{p,*look}.rate(m)){
+          cmd.yaw_rate=*rate;
+          if(detail_.empty() || detail_=="TRAFFIC_VIEW") detail_="RETREAT_VIEW";
+        }
+      } else if(auto forward=crossing_queue_.exitView(p,v,cmd.world,*crossing_car,t)){
+        if(auto rate=CrossingWatch{p,*forward}.rate(m)) cmd.yaw_rate=*rate;
+      }
+    }
+    if(pivot_view && phase_==Phase::dock && dock_==Dock::approach &&
+       bend_ && *bend_==turn_point_ && !cmd.rest){
+      // Keep no turn target when sight of the face is lost. The full
+      // stop, pivot observation and rotation checks remain mandatory.
+      heading_=m.base.heading();
+      cmd.yaw_rate=pivot_view->rate;
+      detail_=pivot_view->parallel?"PIVOT_PARALLEL":"PIVOT_BRAKE";
     }
     if(std::abs(cmd.yaw_rate)<.018 || cmd.rest) cmd.yaw_rate=0;
     const V2 delta=cmd.world-last_;

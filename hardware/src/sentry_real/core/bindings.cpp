@@ -6,6 +6,7 @@
 #include <opencv2/core.hpp>
 
 #include "sentry/localizer.hpp"
+#include "sentry/face_motion.hpp"
 #include "sentry/planner.hpp"
 #include "voxels.hpp"
 
@@ -151,12 +152,12 @@ struct Engine {
       else
         plan = planner.plan(start, end, tracks, 0., -1, heading, heading);
     }
-    if (plan.crossing || plan.departure || plan.approach || plan.parked || plan.yielding ||
+    if (plan.crossing || plan.departure || plan.approach || plan.parked || plan.lane || plan.yielding ||
         (plan.valid() && (plan.points.back().p - end).norm() > .01)) {
       plan.points.clear();
       plan.error = "INCOMPLETE_PATH";
     }
-    // V214 may price a manoeuvre that requires turning. The field control
+    // V313 may price a manoeuvre that requires turning. The field control
     // contract only permits translation. Check every chord at the actual
     // lock angle, including the part from the current pose to the first point.
     bool level = true;
@@ -184,12 +185,30 @@ struct Engine {
 }  // namespace
 
 PYBIND11_MODULE(_real_core, m) {
+  m.attr("core_version") = SENTRY_CORE_VERSION;
 #ifdef SENTRY_CUDA
   m.attr("cuda_search") = true;
 #else
   m.attr("cuda_search") = false;
 #endif
   cv::setNumThreads(2);
+  // Only original returns from one unsplit component may provide face
+  // evidence. The field controller uses it as an additional veto only.
+  py::class_<FaceMotion>(m, "FaceMotion")
+      .def(py::init<>())
+      .def("observe", [](FaceMotion& self, const Points& xy, const V2& ego, double stamp) {
+        auto a = xy.unchecked<2>();
+        if (a.shape(1) != 2 || a.shape(0) > 24000 || !ego.allFinite() ||
+            !std::isfinite(stamp) || stamp < 0.)
+          throw std::invalid_argument("bad face observation");
+        std::vector<V2> returns;
+        returns.reserve(a.shape(0));
+        for (int i = 0; i < a.shape(0); ++i) returns.emplace_back(a(i, 0), a(i, 1));
+        const auto face = FaceProfile::measure(returns, ego);
+        V2 normal = V2::Zero();
+        if (face.axis >= 0) normal[face.axis] = face.sign;
+        return self.advance(face, normal, stamp);
+      });
   py::class_<Voxels>(m, "Voxels")
       .def(py::init<>())
       .def("add", &Voxels::add)

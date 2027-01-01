@@ -6,11 +6,44 @@ import time
 import rclpy
 from std_msgs.msg import String
 from geometry_msgs.msg import Twist
+from sensor_msgs.msg import Imu
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from rclpy.executors import ExternalShutdownException
 
 from .settings import Vehicle
 from .protocol import ACTION, GATE, HEARTBEAT, INTENT, PANEL, packet, read, valid_token, value
+
+
+class ImuWatch:
+    """Independent of scan matching. A buffered LIO frame cannot renew IMU liveness."""
+
+    timeout = 0.120
+
+    def __init__(self):
+        self.last = self.stamp = -1.0
+        self.samples = 0
+
+    def fresh(self, mono, wall):
+        return 0 <= mono - self.last < self.timeout and -0.025 <= wall - self.stamp < self.timeout
+
+    def observe(self, msg, mono, wall):
+        stamp = msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
+        a, w = msg.linear_acceleration, msg.angular_velocity
+        if (
+            not all(map(math.isfinite, (a.x, a.y, a.z, w.x, w.y, w.z)))
+            or stamp <= self.stamp
+            or not -0.025 <= wall - stamp < self.timeout
+        ):
+            self.samples = 0
+            return False
+        continuous = self.fresh(mono, wall) and stamp - self.stamp < self.timeout
+        self.samples = min(3, self.samples + 1) if continuous else 1
+        self.last, self.stamp = mono, stamp
+        return self.samples == 3
+
+    def ready(self, mono, wall):
+        return self.samples == 3 and self.fresh(mono, wall)
 
 
 class Lease:
@@ -47,6 +80,8 @@ class Lease:
 
     def panel(self, d):
         if d and d["sent"] > self.panel_at:
+            if self.token and self.panel_at >= self.action and d["sent"] - self.panel_at >= HEARTBEAT:
+                self.stop("面板离线")
             self.panel_at = d["sent"]
             self.panel_token = d.get("token", "")
             if self.token and self.panel_at >= self.action and self.token != self.panel_token:
@@ -61,12 +96,21 @@ class Lease:
         if d.get("end") is True:
             self.stop("任务结束")
             return
+        # A callback can arrive just before an overdue timer fires. Never
+        # replace the evidence of an expired command with a new request.
+        if self.xy is None and mono - self.action > 0.5:
+            self.stop("等待首帧超时")
+            return
+        if self.xy is not None and not self.fresh(mono, wall):
+            self.stop("指令或扫描超时")
+            return
         x, y, stamp, error = [d.get(k) for k in ("x", "y", "frame", "error")]
         if (
             not all(value(f) for f in (x, y, stamp, error))
             or math.hypot(x, y) > self.v.max_speed + 0.00001
             or abs(error) > self.v.yaw_limit_deg
             or stamp <= self.frame
+            or (self.xy is not None and stamp - self.frame >= self.v.frame_timeout)
             or not -0.025 <= wall - stamp < self.v.frame_timeout
         ):
             self.stop("速度、航向或时间戳异常")
@@ -75,6 +119,12 @@ class Lease:
         self.intent_at = d["sent"]
         self.frame = stamp
         self.xy = (x, y)
+
+    def fresh(self, mono, wall):
+        return (
+            0 <= mono - self.received < self.v.frame_timeout
+            and -0.025 <= wall - self.frame < self.v.frame_timeout
+        )
 
     def output(self, mono, wall, exclusive=True):
         if not self.token:
@@ -89,10 +139,7 @@ class Lease:
         if self.panel_token != self.token or mono - self.panel_at >= HEARTBEAT:
             self.stop("面板离线")
             return None
-        if (
-            not 0 <= mono - self.received < self.v.frame_timeout
-            or not -0.025 <= wall - self.frame < self.v.frame_timeout
-        ):
+        if not self.fresh(mono, wall):
             self.stop("指令或扫描超时")
             return None
         self.note = "底盘平移输出中"
@@ -110,6 +157,8 @@ class Output(Node):
         ):
             raise RuntimeError("output requires explicit drive launch with a real clock")
         self.lease = Lease(Vehicle.load(self.declare_parameter("vehicle", "").value))
+        self.imu = ImuWatch()
+        self.create_subscription(Imu, "/livox/imu", self.inertial, qos_profile_sensor_data)
         self.pub = self.create_publisher(Twist, "/cmd_vel", 1)
         self.status = self.create_publisher(String, GATE, 1)
         self.pending = 0
@@ -121,7 +170,9 @@ class Output(Node):
         self.create_subscription(
             String,
             INTENT,
-            lambda m: self.lease.receive(read(m, self.session, 0.20), time.monotonic(), time.time()),
+            lambda m: self.lease.receive(
+                read(m, self.session, 0.20), time.monotonic(), time.time()
+            ),
             1,
         )
         self.create_timer(0.03, self.tick)
@@ -130,12 +181,22 @@ class Output(Node):
         self.lease.control(read(msg, self.session, 0.5))
         self.tick()
 
+    def inertial(self, msg):
+        if not self.imu.observe(msg, time.monotonic(), time.time()) and self.lease.token:
+            self.lease.stop("IMU 中断或时间异常，需重新授权")
+            self.tick()
+
     def tick(self):
-        mono = time.monotonic()
+        mono, wall = time.monotonic(), time.time()
+        imu_ok = self.imu.ready(mono, wall)
+        if not imu_ok and self.lease.token:
+            self.lease.stop("IMU 中断或时间异常，需重新授权")
         ready = (
-            self.count_publishers(self.pub.topic_name) == 1 and self.pub.get_subscription_count() > 0
+            imu_ok
+            and self.count_publishers(self.pub.topic_name) == 1
+            and self.pub.get_subscription_count() > 0
         )
-        xy = self.lease.output(mono, time.time(), ready)
+        xy = self.lease.output(mono, wall, ready)
         if xy is not None:
             cmd = Twist()
             cmd.linear.x, cmd.linear.y = xy
@@ -153,7 +214,7 @@ class Output(Node):
                     ready=ready,
                     token=self.lease.token,
                     blocked=self.lease.blocked,
-                    note=self.lease.note,
+                    note=self.lease.note if imu_ok else "等待连续且新鲜的 IMU",
                 )
             )
 

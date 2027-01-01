@@ -6,6 +6,7 @@ from collections import deque
 
 import cv2
 import numpy as np
+from _real_core import FaceMotion
 
 from .model import wrap, rz
 
@@ -78,17 +79,42 @@ class Obstacle:
     radius: float
     seen: float
     hits: int = 1
+    face: FaceMotion | None = None
+    advance: float = 0.0
+    reserve_until: float = -1.0
+
+    def observe_face(self, xy, ego, previous):
+        # Keep the last braking reserve across a brief loss or split. Only
+        # consecutive, unsplit, dense returns can create a new one.
+        if previous is not None and self.seen <= previous.reserve_until:
+            self.advance, self.reserve_until = previous.advance, previous.reserve_until
+        if xy is None:
+            return
+        self.face = previous.face if previous and previous.face is not None else FaceMotion()
+        shift = self.face.observe(xy, ego, self.seen)
+        if shift > 0 and previous is not None:
+            horizon = 0.62
+            self.advance = max(self.advance, shift * horizon / (self.seen - previous.seen))
+            self.reserve_until = self.seen + horizon
+
+    def envelope(self, stamp):
+        return self.radius + (self.advance if stamp <= self.reserve_until else 0.0)
 
     def at(self, stamp):
         return self.xy + self.velocity * np.clip(stamp - self.seen, 0.0, 0.65)
 
 
 class Watch:
+    handoff = 0.8
+
     def __init__(self, grid, vehicle):
         self.grid, self.v = grid, vehicle
         self.tracks = []
 
     def clusters(self, points, center):
+        return [(p, r) for p, r, _ in self.components(points, center)]
+
+    def components(self, points, center):
         """Extract live intrusions relative to local ground, including new static objects."""
         g = self.grid
         near = points[np.sum((points[:, :2] - center) ** 2, axis=1) < 4.5**2]
@@ -111,7 +137,9 @@ class Watch:
         hits[y - oy, x - ox] = 1
         regions = cv2.dilate(hits, np.ones((3, 3), np.uint8))
         n, labels, stats, _ = cv2.connectedComponentsWithStats(regions, connectivity=8)
-        count = np.bincount(labels[y - oy, x - ox], minlength=n)
+        membership = labels[y - oy, x - ox]
+        count = np.bincount(membership, minlength=n)
+        raw = near[ok, :2][obj] if count.max() >= 240 else None
         result = []
         for idx in np.nonzero(count >= 3)[0]:
             left, bottom, w, h, _ = stats[idx]
@@ -132,22 +160,25 @@ class Watch:
                 radius = np.zeros(len(weight))
                 np.maximum.at(radius, group, np.linalg.norm(cells - centers[group], axis=1))
                 for c, r in zip(centers, radius):
-                    result.append((g.origin + (c + 0.5) * g.res, max(0.10, (r + 0.708) * g.res + 0.06)))
+                    result.append(
+                        (g.origin + (c + 0.5) * g.res, max(0.10, (r + 0.708) * g.res + 0.06), None)
+                    )
             else:
                 c = g.origin + g.res * np.array([left + ox + w / 2, bottom + oy + h / 2])
-                result.append((c, max(0.10, 0.5 * math.hypot(w, h) * g.res)))
+                xy = raw[membership == idx] if 240 <= count[idx] <= 24000 else None
+                result.append((c, max(0.10, 0.5 * math.hypot(w, h) * g.res), xy))
         return result
 
     def update(self, points, pose):
         t = pose.stamp
         remaining = list(self.tracks)
         now = []
-        clusters = self.clusters(points, pose.xy)
+        clusters = self.components(points, pose.xy)
         if len(clusters) > 96:
             raise ValueError("近场异常点过密，请检查传感器或地图")
         predicted = np.array([o.at(t) for o in remaining]).reshape(-1, 2)
         matched = np.zeros(len(remaining), bool)
-        for p, r in clusters:
+        for p, r, xy in clusters:
             if remaining:
                 distances = np.sum((predicted - p) ** 2, axis=1)
                 distances[matched] = np.inf
@@ -160,8 +191,10 @@ class Watch:
                     v = 0.5 * last.velocity + 0.5 * vel
                     v *= min(1.0, 2.5 / max(1.0e-5, np.linalg.norm(v)))
                     now.append(Obstacle(p, v, max(r, last.radius * 0.9), t, last.hits + 1))
+                    now[-1].observe_face(xy, pose.xy, last)
                     continue
             now.append(Obstacle(p, np.zeros(2), r, t))
+            now[-1].observe_face(xy, pose.xy, None)
         for i, o in enumerate(remaining):
             if matched[i]:
                 continue
@@ -175,7 +208,7 @@ class Watch:
 
     def obstacles(self, stamp):
         return np.array(
-            [(*o.at(stamp), *o.velocity, o.radius) for o in self.tracks], dtype=float
+            [(*o.at(stamp), *o.velocity, o.envelope(stamp)) for o in self.tracks], dtype=float
         ).reshape(-1, 5)
 
     def blocked(self, start, end, t, horizon=0.75):
@@ -190,9 +223,13 @@ class Watch:
                 delta = start - origin
                 step = end - start - shift
                 f = np.clip(-delta @ step / max(1e-8, step @ step), 0.0, 1.0)
-                if np.linalg.norm(delta + f * step) < 0.38 + o.radius + 0.09:
+                if np.linalg.norm(delta + f * step) < 0.38 + o.envelope(t) + 0.09:
                     return True
         return False
+
+    def stop_conflict(self, position, stamp, before_stop=0.0):
+        # A sweep ending at zero speed still needs a clear stopping place.
+        return self.blocked(position, position, stamp, before_stop + self.handoff)
 
 
 class Controller:
@@ -257,6 +294,9 @@ class Controller:
             or not self.grid.valid(goal)
         ):
             raise ValueError("目标不在已确认的可通行区域")
+        if token and self.watch.stop_conflict(self.pose.xy, self.pose.stamp):
+            self.note = "交接停车位受阻，请确认周围安全后重新选点"
+            return False
         self.goal = goal
         err = self.route()
         if err:
@@ -272,7 +312,7 @@ class Controller:
         self.pose = pose
         prev = self.history[-1] if self.history else None
         dt = pose.stamp - prev.stamp if prev else 0.0
-        if prev and not 0.025 <= dt <= self.v.frame_timeout:
+        if prev and not 0.025 <= dt < self.v.frame_timeout:
             self.stop("定位帧不连续，已解锁")
         self.history.append(pose)
         self.view.update(points, pose)
@@ -295,6 +335,7 @@ class Controller:
 
     def wait(self, reason):
         self.command[:] = 0.0
+        self.arrived = None
         self.note = reason
         t = self.pose.stamp
         if self.wait_since is None:
@@ -316,7 +357,20 @@ class Controller:
     def follow(self, dt):
         p, t = self.pose.xy, self.pose.stamp
         distance = np.linalg.norm(p - self.goal)
-        if distance < self.v.goal_tolerance:
+        v = self.v
+        lag = v.frame_timeout + 0.08
+        stopping_time = lag + v.max_speed / v.braking
+        stopping_distance = v.max_speed * (lag + 0.5 * v.max_speed / v.braking)
+        inside = distance < v.goal_tolerance
+        if distance <= stopping_distance + v.goal_tolerance + v.max_speed * dt:
+            # Re-evaluate both the requested and the measured stopping place
+            # throughout the dwell. A wait must restart the dwell from zero.
+            if self.watch.stop_conflict(self.goal, t, 0.0 if inside else stopping_time) or (
+                inside and self.watch.stop_conflict(p, t)
+            ):
+                self.wait("停车位有冲突，等待旁车离开")
+                return
+        if inside:
             self.command[:] = 0.0
             if self.arrived is None:
                 self.arrived = t
@@ -327,6 +381,9 @@ class Controller:
                 self.stop("停车未确认，请检查底盘")
             return
         self.arrived = None
+        if self.wait_since is not None and self.watch.stop_conflict(p, t):
+            self.wait("重新起步前等待交叉车流通过")
+            return
         if not len(self.path):
             self.wait("路线被占用，停车等待重新规划")
             return
@@ -357,13 +414,11 @@ class Controller:
             self.stop("未检测到有效行驶进展，已解除控制")
             return
         self.wait_since = None
-        v = self.v
         top = v.max_speed
         ij = self.grid.index(p)
         if self.grid.slope[ij[1], ij[0]] > 0.05:
             top *= 0.58
         # Reserve latency and braking distance even when the next frame is lost.
-        lag = v.frame_timeout + 0.08
         vmax = math.sqrt((v.braking * lag) ** 2 + 2 * v.braking * length) - v.braking * lag
         desired = delta * (min(top, 1.35 * distance, vmax) / length)
         change = desired - self.command
@@ -373,8 +428,11 @@ class Controller:
             self.stop("平移方向低处视野不足，已解锁。请手动换向")
             return
         drift = self.command * (lag + 0.5 * speed / v.braking)
-        if not self.engine.clear(p, p + drift, self.reference[0]) or self.watch.blocked(
-            p, p + drift, t, lag + speed / v.braking
+        brake_time = lag + speed / v.braking
+        if (
+            not self.engine.clear(p, p + drift, self.reference[0])
+            or self.watch.blocked(p, p + drift, t, brake_time)
+            or self.watch.stop_conflict(p + drift, t, brake_time)
         ):
             self.wait("制动距离不足，已停车")
             return

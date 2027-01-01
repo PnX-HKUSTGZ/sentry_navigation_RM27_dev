@@ -1,5 +1,6 @@
 #pragma once
 #include "sentry/world.hpp"
+#include "sentry/face_motion.hpp"
 #include <cstdint>
 #include <functional>
 
@@ -36,6 +37,8 @@ struct Track {
   };
   Bounds box{},measured{};
   Bounds strip{};  // uncensored extrema and hit count for the parking monitor
+  Bounds previous_strip{};  // preceding unsplit exposure while stopped
+  FaceProfile profile{};    // current measured depths for early withdrawal only
   // Two successive full exposures, separate from the union used to
   // reserve a parked footprint. Inferred corners never provide motion.
   struct Edges {
@@ -194,6 +197,13 @@ struct ParkedApproach {
   bool stationaryHold(const std::vector<Track>& tracks,double t) const;
 };
 
+// Endpoints seen on one track along a lane with a measured reversal.
+// Used for a short route preference, never clearance or prediction.
+struct ReversingLane {
+  V2 a,b;
+  double stamp;
+  bool separates(const V2& from,const V2& goal,double t) const;
+};
 struct Plan {
   std::vector<Waypoint> points;
   std::optional<Passage> crossing;
@@ -213,7 +223,7 @@ struct Plan {
   std::string error;
   // A temporary approach stops short of a moving vehicle's path. It
   // never replaces the requested goal or admits a passage.
-  bool yielding=false,bypassing=false;
+  bool yielding=false,bypassing=false,around_lane=false;
   // True only if the relaxed static graph, including every portal,
   // cannot connect the actual start and goal cells.
   bool disconnected=false;
@@ -237,7 +247,8 @@ class Planner {
   // elapsed_s is time already spent on this goal, including a previous
   // crossing. t remains the absolute stamp used for moving obstacles.
   Plan plan(const V2& from,const V2& to,const std::vector<Track>& tracks,double t,
-            int avoid_gate=-1,double start_yaw=0.,double goal_yaw=0.,double elapsed_s=0.);
+            int avoid_gate=-1,double start_yaw=0.,double goal_yaw=0.,double elapsed_s=0.,
+            const ReversingLane* lane=nullptr);
   Plan crossingStep(const V2& p,const V2& end,const V2& goal,
                     const std::vector<Track>& tracks,double t);
   Plan busyApproach(const V2& p,const V2& goal,const std::vector<Track>& tracks,double t,
@@ -258,6 +269,7 @@ class Planner {
   bool brakeClear(const V2& p,const V2& drift,double yaw,double error,double rate,
                   const V2& support=V2::Zero()) const;
   bool spinSegment(const V2& a,const V2& b) const;
+  bool backoffSweep(const V2& p,const V2& v,const V2& command) const;
   bool laneCapture(const V2& from,const V2& to,double error,double rate) const;
   bool liftChord(const V2& from,const V2& to,double yaw,double rate,const V2& velocity) const;
   std::optional<V2> bayLanding(const V2& p) const;
@@ -275,7 +287,8 @@ class Planner {
   std::optional<V2> bayStep(const V2& from,const V2& to,double yaw) const;
   bool viewShift(const V2& from,const V2& to,double yaw) const;
   V2 escape(const V2& from,const V2& goal,const std::vector<Track>& tracks,double t,
-            const std::function<bool(const V2&)>& allowed={}) const;
+            const std::function<bool(const V2&)>& allowed={},double speed=.42,
+            const V2& velocity=V2::Zero()) const;
   V2 yieldVelocity(const V2& from,const V2& previous,const std::vector<Track>& tracks,double t,
                    const std::function<bool(const V2&)>& allowed={}) const;
   std::optional<V2> turningPoint(const V2& from,const V2& goal,
@@ -326,7 +339,9 @@ class Planner {
   bool fits(const V2& p,Footprint body) const;
   bool open(int i) const {return standable(i) && extra_[i]>=0;}
   int connect(const V2& p,bool start) const;
-  double lineCost(const V2& a,const V2& b,Footprint body=axial,bool departing=false) const;
+  enum class Layer {live,terrain};
+  double lineCost(const V2& a,const V2& b,Footprint body=axial,bool departing=false,
+                  Layer layer=Layer::live) const;
   std::optional<std::vector<V2>> levelLane(const V2& a,const V2& b,double cost,bool incoming) const;
   std::vector<Waypoint> smooth(const std::vector<V2>& raw,bool staging=false,
                                std::optional<Plan::Lane>* lane=nullptr) const;

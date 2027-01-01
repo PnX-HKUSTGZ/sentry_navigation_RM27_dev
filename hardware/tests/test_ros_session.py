@@ -11,7 +11,7 @@ from real_nav.protocol import ACTION, PANEL, packet
 from rm27_localization_interfaces.msg import FrontendFrame
 
 from room import ROOT, frame
-from ros_frames import message
+from ros_frames import message, stationary_imu
 from real_nav.guard import Output
 
 from real_nav.station import Station
@@ -27,7 +27,7 @@ def test_epoch():
 
 
 class Rig:
-    def __init__(self, folder, mode, live, *, rviz_lite=False):
+    def __init__(self, folder, mode, live, *, rviz_lite=False, raw=False):
         assert os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") == "LOCALHOST"
         assert int(os.environ["ROS_DOMAIN_ID"]) >= 100
         self.token = ""
@@ -56,12 +56,16 @@ class Rig:
                 *displays,
                 "-r",
                 "/point_lio/backend_frame:=/ci/frames",
+                "-r",
+                "/livox/imu:=/ci/imu",
             ]
         )
         self.ros = rclpy.create_node("test_panel")
         self.guard = Output() if live else None
         if live:
             assert self.guard.pub.topic_name == sink
+            if not raw:
+                self.imu_timer = stationary_imu(self.ros)
         self.station = Station()
         self.out = []
         self.ros.create_subscription(Twist, sink, self.out.append, 10)
@@ -157,7 +161,7 @@ def test_manual_map_save(tmp_path):
         rig.close()
 
 
-@pytest.mark.parametrize("fault", ["panel", "conflict", "cancel"])
+@pytest.mark.parametrize("fault", ["panel", "conflict", "cancel", "imu"])
 def test_stale_panel_and_output_conflicts(arena, fault):
     folder, _, _ = arena
     rig = Rig(folder, "nav", True)
@@ -172,6 +176,9 @@ def test_stale_panel_and_output_conflicts(arena, fault):
         assert any(m.linear.x or m.linear.y for m in rig.out)
         if fault == "panel":
             rig.renew.cancel()
+        elif fault == "imu":
+            # Atomic point clouds, operator heartbeat and odometry stay live.
+            rig.imu_timer.cancel()
         elif fault == "conflict":
             extra = rig.ros.create_publisher(Twist, rig.guard.pub.topic_name, 1)
         else:
@@ -183,6 +190,9 @@ def test_stale_panel_and_output_conflicts(arena, fault):
         assert rig.station.ctrl.reference is None
         if fault == "panel":
             rig.renew.reset()
+        elif fault == "imu":
+            assert rig.guard.lease.blocked == rig.token
+            rig.imu_timer.reset()
         elif fault == "conflict":
             rig.ros.destroy_publisher(extra)
         rig.feed(5)

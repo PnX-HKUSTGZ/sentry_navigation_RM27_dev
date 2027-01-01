@@ -19,6 +19,7 @@ from adapt import wall_gradients
 from adapt import fit_passages, multiview, passage_edges, passage_views, free_obstacles
 from adapt import boundary_rays, bounded_interior, new_structures, ground_updates, visible_exterior
 from background import low_foreground
+from junction_audit import analyze as audit_junction, approach_metrics
 from observations import observations
 from registration import linearize, symmetry, wall_directions, yaw_error
 from relief import relief, leg_relief
@@ -41,6 +42,165 @@ from report import sensor_diagnostics
 from retrack import paired
 import field_trace
 import batch
+import compare_circuits
+import summarize_circuits
+import traffic_audit
+
+
+class JunctionAudit(unittest.TestCase):
+    def setUp(self):
+        self.samples = [(i/50, (0., 6.4-i*.04), 2.) for i in range(31)]
+
+    def test_opening_is_not_a_checked_command(self):
+        events = [dict(t=.04, scan=0., choice="opening", stage="route_rejected"),
+                  dict(t=.06, scan=0., choice="opening", stage="conflict", view=.23)]
+        a = audit_junction(events, self.samples, 0., .60)
+        self.assertEqual((a["open_scans"], a["first_open_s"]), (1, .04))
+        self.assertEqual(a["first_open_view_s"], .06)
+        self.assertEqual(a["launches"], [])
+
+    def test_point_sample_and_result_and_accepted_stop_are_distinct(self):
+        samples = [(31., (.48, 0.), .71), (33., (.01, 0.), .02)]
+        phases = [dict(t=30., phase="WAIT", why="GOAL_OCCUPIED"),
+                  dict(t=31.25, phase="DOCK"), dict(t=32., phase="SETTLE")]
+        args = (samples, phases, (0., 0.), 10., 34., 25.)
+        a = approach_metrics(*args, "TIMEOUT", False)
+        self.assertEqual(a["slow_sample_margin_s"], 2.)
+        self.assertEqual(a["first_settle_margin_s"], 3.)
+        self.assertIsNone(a["result_margin_s"])
+        self.assertIsNone(a["accepted_margin_s"])
+        self.assertEqual(a["half_to_first_settle_or_deadline_s"],
+                         {"WAIT": .25, "why_GOAL_OCCUPIED": .25, "DOCK": .75})
+        b = approach_metrics(*args, "SUCCEEDED", False)
+        self.assertEqual(b["result_margin_s"], 1.)
+        self.assertIsNone(b["accepted_margin_s"])
+        self.assertEqual(approach_metrics(*args, "SUCCEEDED", True)["accepted_margin_s"], 1.)
+
+    def test_cancel_and_recheck(self):
+        events = [dict(t=i/50, scan=0., u=[0., 0.], p=[0., 6.], end=[0., 4.]) for i in range(20)]
+        for i in [1, 6]:
+            events[i].update(stage="launch", adopted=True, choice="opening", brake="pass")
+        events[2].update(stage="cancel", clearing="margin")
+        events[7].update(brake="reduced", u=[.01, -.18])
+        events[8].update(stage="continue", adopted=True)
+        events[9].update(clearing="pass")
+        a = audit_junction(events, self.samples, 0., .60)
+        one, two = a["launches"]
+        self.assertEqual(one["stop_reason"], "cancel")
+        self.assertIsNone(one["travel_s"])
+        self.assertIsNone(one["checked_cmd_s"])
+        self.assertEqual(two["continued"], 1)
+        self.assertFalse(two["changes_exit"])
+        self.assertEqual((two["checked_cmd_s"], two["travel_s"], two["clearing_s"]), (.14, .14, .18))
+        self.assertEqual(two["speed_at_start"], 2.)
+        self.assertEqual(a["plane_s"], .4)
+
+    def test_missing_data_does_not_become_absence_of_an_opening(self):
+        with self.assertRaises(ValueError):
+            audit_junction([], self.samples, 0., .60)
+        with self.assertRaises(ValueError):
+            audit_junction([dict(t=.16)], self.samples[:2]+self.samples[10:], 0., .60)
+        events = [dict(t=.1, p=[0., 6.], end=[0., 4.], u=[.7, 0.], stage="launch", adopted=True),
+                  dict(t=.25, u=[0., -.5], brake="pass")]
+        one, = audit_junction(events, self.samples, 0., .60)["launches"]
+        self.assertEqual(one["stop_reason"], "trace_gap")
+        self.assertIsNone(one["checked_cmd_s"])
+        self.assertIsNone(one["cmd_s"])
+
+
+class PairedCircuits(unittest.TestCase):
+    @staticmethod
+    def report(*seeds):
+        rows = [dict(run=f"trial{s}", seed=s, course="six_gate", actor="field_traffic",
+                     goals=13, passed=13, timeout=0, full_verified=True, elapsed_s=180. + s,
+                     drive_valid=True, field_valid=True, contacts=[], overlap_samples=0,
+                     min_vehicle_gap_cm=12., passages=[0, 1, 2, 3, 4, 5, 3, 4],
+                     map_sha256=f"map{s}", profile="driver", real_trace="normal", backend="cuda")
+                for s in seeds]
+        return dict(label="test", batches=dict(group=rows), protocol=dict(leg_timeout_s=25),
+                    protocol_sha256="rules", sim_revision="frozen", config_sha256="config",
+                    binaries=dict(sentry_sensor_model="s", sentry_drive_delay="d", sentry_joint_recorder="j"))
+
+    def test_pool_only_pinned_distinct_trials(self):
+        a, b = self.report(1), self.report(2)
+        for x in (a, b):
+            x["commit"] = "same"
+            x["binaries"]["sentry_node"] = "nav"
+        a["batches"]["group"][0].update(xy_rmse_cm=1.3, max_endpoint_cm=3.)
+        b["batches"]["extra"] = b["batches"].pop("group")
+        second = b["batches"]["extra"][0]
+        second.update(full_verified=False, passed=5, timeout=1, timeout_target="north_west")
+        def pooled():
+            return summarize_circuits.summarize([a, b], ["group", "extra"])
+        self.assertEqual(pooled()["verified"], 1)
+        self.assertEqual(pooled()["trials"], 2)
+        self.assertEqual(pooled()["timeout_targets"], {"north_west": 1})
+        self.assertEqual(pooled()["verified_metrics"]["median_xy_rmse_cm"], 1.3)
+        with self.assertRaises(ValueError):
+            summarize_circuits.summarize([a, a], ["group"])
+        with self.assertRaises(ValueError):
+            summarize_circuits.summarize([a], ["nonexistent"])
+        replay = dict(a, selection={"paired_reruns_only": True})
+        with self.assertRaisesRegex(ValueError, "Replay"):
+            summarize_circuits.summarize([replay], ["group"])
+        for name in ("verify258", "rerun258a"):
+            replay = dict(a, batches={name: a["batches"]["group"]})
+            with self.assertRaisesRegex(ValueError, "Replay"):
+                summarize_circuits.summarize([replay], [name])
+            self.assertEqual(list(compare_circuits.select(replay, [name])), [1])
+        for key, value in (("seed", 1), ("run", "trial1"), ("profile", "stress")):
+            old = second[key]
+            second[key] = value
+            with self.assertRaises(ValueError):
+                pooled()
+            second[key] = old
+        b["binaries"]["sentry_node"] = "rebuilt"
+        with self.assertRaises(ValueError):
+            pooled()
+
+    def test_pair_by_seed_keep_failed_verdicts_and_unknown_contacts(self):
+        left, right = self.report(1, 2, 3), self.report(3, 1, 2)
+        left["batches"]["group"][0].update(full_verified=False, drive_valid=False)
+        right["batches"]["group"][0].update(full_verified=False, contacts=None, passed=5, timeout=1)
+        right["batches"]["group"][2]["elapsed_s"] = 175.
+        r = compare_circuits.compare(left, right, ["group"], ["group"])
+        self.assertEqual(r["verified_seeds"], dict(both=[2], left_only=[3], right_only=[1], neither=[]))
+        self.assertEqual(r["paired_median_right_minus_left_s"], -7.)
+        self.assertEqual(r["left"]["completed"], 3)
+        self.assertEqual(r["left"]["verified"], 2)
+        self.assertEqual(r["right"]["passed"], 31)
+        self.assertEqual(r["right"]["unknown_contact_trials"], 1)
+
+    def test_mismatched_cases_or_replays_cannot_replace_a_first_run(self):
+        left = self.report(1, 2)
+        for right in (self.report(1), self.report(1, 1, 2)):
+            with self.assertRaises(ValueError):
+                compare_circuits.compare(left, right, ["group"], ["group"])
+        for change in (dict(map_sha256="other"), dict(backend="cpu"), dict(contacts=None),
+                       dict(drive_valid=False), dict(timeout=1), dict(min_vehicle_gap_cm=-.01)):
+            right = self.report(1, 2)
+            right["batches"]["group"][0].update(change)
+            with self.assertRaises(ValueError, msg=str(change)):
+                compare_circuits.compare(left, right, ["group"], ["group"])
+        right = self.report(1, 2)
+        right["protocol"]["leg_timeout_s"] = 30
+        with self.assertRaises(ValueError):
+            compare_circuits.compare(left, right, ["group"], ["group"])
+
+    def test_all_stops_can_still_miss_a_gate(self):
+        left, right = self.report(1), self.report(1)
+        left["batches"]["group"][0]["passages"] = [5, 3, 0, 4, 2, 0, 1, 5]
+        lap = right["batches"]["group"][0]
+        lap.update(full_verified=False, passages=[5, 3, 0, 4, 2, 0, 0, 5])
+        result = compare_circuits.compare(left, right, ["group"], ["group"])
+        self.assertEqual(result["left"]["completed_with_six_gates"], 1)
+        self.assertEqual(result["right"]["completed"], 1)
+        self.assertEqual(result["right"]["completed_with_six_gates"], 0)
+        self.assertEqual(result["right"]["completed_missing_gates"], {1: [1]})
+        self.assertIsNone(result["paired_median_right_minus_left_s"])
+        lap["full_verified"] = True
+        with self.assertRaises(ValueError):
+            compare_circuits.compare(left, right, ["group"], ["group"])
 
 
 class ParallelEvaluation(unittest.TestCase):
@@ -682,6 +842,151 @@ class ControllerTiming(unittest.TestCase):
 
 
 class VehicleSchedule(unittest.TestCase):
+    def test_north_return_preserves_the_two_western_shuttle_clocks(self):
+        from actors import COURSE_ACTORS, FIELD_ONLY, SCENARIOS
+        routes = json.loads((ROOT/"evaluation/navigation/routes.json").read_text())
+        self.assertEqual(routes["north_return"], routes["six_gate"][4:6])
+        fleet = SCENARIOS["field_traffic"]
+        for start in range(12, 20):
+            name = f"field_turn_group_{start}"
+            self.assertIn(name, FIELD_ONLY)
+            self.assertEqual(COURSE_ACTORS[name], "north_return")
+            cars = SCENARIOS[name]
+            self.assertEqual(cars[:3], fleet[:3])
+            self.assertEqual(cars[3].segments[0][0], start)
+            self.assertEqual(cars[4].segments[0][0], start+4)
+            for new, old in zip(cars[3:], fleet[3:], strict=True):
+                self.assertEqual((new.x, new.y), (old.x, old.y))
+                for a, b in zip(new.segments, old.segments, strict=True):
+                    self.assertEqual(a[2:], b[2:])
+                    for k in (0, 1):
+                        self.assertAlmostEqual(a[k]-b[k], start-65.)
+
+    def test_west_pair_uses_only_the_two_unmodified_western_scripts(self):
+        from actors import COURSE_ACTORS, FIELD_ONLY, SCENARIOS
+        for start in range(12, 20):
+            name = f"field_turn_pair_{start}"
+            self.assertIn(name, FIELD_ONLY)
+            self.assertEqual(COURSE_ACTORS[name], "north_return")
+            self.assertEqual(len(SCENARIOS[name]), 2)
+            self.assertEqual(SCENARIOS[name], SCENARIOS[f"field_turn_group_{start}"][3:])
+            self.assertEqual(SCENARIOS[name][0].segments[0][0], start)
+            self.assertEqual(SCENARIOS[name][1].segments[0][0], start + 4)
+
+    def test_east_junction_changes_only_one_start_clock(self):
+        from actors import COURSE_ACTORS, FIELD_ONLY, SCENARIOS
+        routes = json.loads((ROOT/"evaluation/navigation/routes.json").read_text())
+        self.assertEqual(routes["east_junction"], routes["six_gate"][:3])
+        late = SCENARIOS["field_traffic_late"]
+        self.assertEqual(SCENARIOS["field_junction_28650"], late)
+        for start in range(26250, 31051, 400):
+            name = f"field_junction_{start}"
+            self.assertIn(name, FIELD_ONLY)
+            self.assertEqual(COURSE_ACTORS[name], "east_junction")
+            cars = SCENARIOS[name]
+            self.assertEqual(cars[:1]+cars[2:], late[:1]+late[2:])
+            self.assertEqual((cars[1].x, cars[1].y), (late[1].x, late[1].y))
+            for a, b in zip(cars[1].segments, late[1].segments, strict=True):
+                self.assertEqual(a[2:], b[2:])
+                for k in (0, 1):
+                    self.assertAlmostEqual(a[k]-b[k], (start-28650)/1000.)
+
+    def test_deadline_uses_only_current_action_and_pre_cancel_observations(self):
+        leg = dict(start=2., finish=27., status="TIMEOUT", name="stop", endpoint_m=.02)
+        target = ["stop", 1., 2., math.pi]
+        nav = dict(t=26.96, phase="DRIVE", why="WATCH_CROSSING", pose=[1., 2.12, 0., -math.pi],
+                   velocity=[.3, .4, 0.], chassis_wz=.1)
+        states = [dict(nav, t=1.99, phase="SETTLE"), nav, dict(nav, t=27.01, phase="SETTLE")]
+        sample = dict(leg="stop", ros_s="26.99", x_m="1.1", y_m="2.", speed="0.46")
+        trace = [sample, dict(sample, ros_s="27.0", leg="next"), dict(sample, ros_s="27.1", x_m="1.")]
+        result = traffic_audit.deadline_snapshot(leg, target, states, trace)
+        self.assertAlmostEqual(result["observer"]["distance_cm"], 10.)
+        self.assertAlmostEqual(result["observer"]["age_s"], .01)
+        self.assertAlmostEqual(result["navigation"]["age_s"], .04)
+        self.assertAlmostEqual(result["navigation"]["distance_cm"], 12.)
+        self.assertAlmostEqual(result["navigation"]["heading_error_rad"], 0.)
+        self.assertIsNone(result["navigation"]["since_first_settle_s"])
+        self.assertEqual(result["scored_distance_cm"], 2.)
+        blank = traffic_audit.deadline_snapshot(leg, target, states[-1:], trace[1:])
+        self.assertIsNone(blank["navigation"])
+        self.assertIsNone(blank["observer"])
+        at_end = traffic_audit.deadline_snapshot(leg, target, [dict(nav, phase="SETTLE", t=27.)], [])
+        self.assertEqual(at_end["navigation"]["since_first_settle_s"], 0.)
+        with self.assertRaises(ValueError):
+            traffic_audit.deadline_snapshot(leg, ["other", 1., 2.], [], [])
+
+    def test_parking_exposure_uses_only_frames_delivered_before_handoff(self):
+        poses = [(0., 1., 2.), (.88, 1.003, 2.004), (.93, 1.008, 2.),
+                 (.99, 1.009, 2.), (1.01, 1.011, 2.)]
+        laser = [(.84, .71, 1240), (.92, .80, 1476), (.94, .76, 1480),
+                 (.98, .87, 0), (1.01, .89, 1560)]
+        proof = traffic_audit.parking_exposure(1., poses, laser)
+        self.assertEqual(proof["frame"]["head_s"], .8)
+        self.assertEqual(proof["frame"]["at_nominal_end"], {"t": .88, "displacement_mm": 5.})
+        self.assertEqual(proof["at_result"], {"t": .99, "displacement_mm": 9.})
+        self.assertEqual(proof["first_10mm_from_result_s"], .01)
+
+    def test_missing_parking_evidence_never_implies_stationarity(self):
+        poses = [(0., 0., 0.), (1.01, .21, .5)]
+        r = traffic_audit.parking_exposure(1., poses, [(.95, .8, 1)])
+        self.assertIsNone(r["at_result"])
+        self.assertIsNone(r["frame"]["at_nominal_end"])
+        self.assertIsNone(traffic_audit.parking_exposure(1., poses, [])["frame"])
+        self.assertIsNone(traffic_audit.parking_exposure(1., [], []))
+        with self.assertRaises(ValueError):
+            traffic_audit.parking_exposure(1., poses[::-1], [])
+
+    def test_a_contact_can_begin_before_dispatch_and_peak_afterwards(self):
+        legs = [dict(name="stop", start=2., finish=7.), dict(name="depart", start=7.80, sent=7.82)]
+        controls = [(7.77, 0, 1), (7.79, 0, 1), (7.81, 0, 1), (7.83, 0, 11), (7.85, 0, 15)]
+        samples = [(7.76, .013), (7.78, 0.), (7.8, -.005), (7.82, -.017),
+                   (7.84, -.024), (7.86, .0001), (7.88, -.007)]
+        first, second = traffic_audit.encounters(samples, controls, legs)
+        self.assertEqual(first["action"], "idle")
+        self.assertEqual(first["samples"], 4)
+        self.assertEqual(first["elapsed_from_result_s"], .78)
+        self.assertEqual(first["until_dispatch_s"], .04)
+        self.assertEqual(first["worst_s"], 7.84)
+        self.assertEqual(second["action"], "unknown")
+        self.assertEqual(traffic_audit.control_at(7.82, controls), "transition")
+        self.assertEqual(traffic_audit.control_at(7.84, controls), "action")
+        self.assertEqual(traffic_audit.control_at(7.84, [(7.5, 0, 9), (7.9, 0, 9)]), "unknown")
+        self.assertEqual(traffic_audit.control_at(7.84, [(7.83, 0, 7), (7.85, 0, 7)]), "hold")
+        with self.assertRaises(ValueError):
+            traffic_audit.encounters(reversed(samples), controls, legs)
+
+    def test_field_laps_only_shift_the_four_remote_clocks(self):
+        from actors import SCENARIOS, COURSE_ACTORS, FIELD_ONLY
+        standard = SCENARIOS["field_traffic"]
+        self.assertEqual([v.segments[0][0] for v in standard], [.1, 27., 34., 65., 69.])
+        for suffix, offset in (("early", -1.65), ("late", 1.65)):
+            scenario = "field_traffic_" + suffix
+            self.assertIn(scenario, FIELD_ONLY)
+            self.assertEqual(COURSE_ACTORS[scenario], "six_gate")
+            for index, (a, b) in enumerate(zip(standard, SCENARIOS[scenario], strict=True)):
+                self.assertEqual((a.x, a.y), (b.x, b.y))
+                for before, after in zip(a.segments, b.segments, strict=True):
+                    self.assertEqual(before[2:], after[2:])
+                    for i in (0, 1):
+                        self.assertAlmostEqual(after[i]-before[i], offset if index else 0.)
+        routes = json.loads((ROOT/"evaluation/navigation/routes.json").read_text())
+        self.assertEqual(routes["south_exit"], routes["six_gate"][7:9])
+        diagonal = standard[2]
+        for start_ms in range(7800, 15001, 900):
+            scenario = f"field_exit_{start_ms}"
+            self.assertIn(scenario, FIELD_ONLY)
+            self.assertEqual(COURSE_ACTORS[scenario], "south_exit")
+            car = SCENARIOS[scenario]
+            self.assertEqual((car.x, car.y), (diagonal.x, diagonal.y))
+            for a, b in zip(car.segments, diagonal.segments[-2:], strict=True):
+                self.assertAlmostEqual(a[1]-a[0], b[1]-b[0])
+                self.assertEqual(a[2:], b[2:])
+        for scenario in ("field_opening_multi", "field_east_multi"):
+            self.assertIn(scenario, FIELD_ONLY)
+            self.assertEqual(SCENARIOS[scenario], standard)
+            route = routes[COURSE_ACTORS[scenario]]
+            self.assertEqual(route, routes["six_gate"][:len(route)])
+
     def test_shuttle_uses_one_clock_with_stationary_intervals(self):
         car = shuttle((1., 4.), (2., 3.), 2., .5, (1., 2), (16., 1))
         self.assertEqual(len(car.segments), 6)
@@ -1036,6 +1341,39 @@ class EvaluationChecks(unittest.TestCase):
         self.assertEqual(len(set(cases)), 24)
         self.assertEqual(sum(1 for c in cases if c[0] == 3), 16)
         self.assertTrue(all(sum(abs(a) for a in c[1:]) == (20 if c[0] else 5) for c in cases))
+
+    def test_lateral_bias_keeps_the_same_crossing_and_pivots_at_its_first_pose(self):
+        from evaluation.transfer.lateral import offsets, perturb, minimum
+        from evaluation.transfer.roof import STATE
+        from scipy.spatial.transform import Rotation
+        states = np.zeros(3, dtype=STATE)
+        states["xyz"][:] = [[4., 2., .3], [4., 1., .2], [4., 0., .18]]
+        states["quat"][:] = Rotation.from_euler("x", .1).as_quat()
+        states["gate"][:] = 4
+        states["joints"][:] = [.01, .02]
+        before = states.tobytes()
+        self.assertEqual(perturb(states, [1., 0.], 0, 0).tobytes(), before)
+        rotated = perturb(states, [1., 0.], -20, 90.)
+        self.assertEqual(states.tobytes(), before)
+        np.testing.assert_allclose(rotated["xyz"], [[3.98, 2., .3], [4.98, 2., .2], [5.98, 2., .18]])
+        np.testing.assert_array_equal(rotated["joints"], states["joints"])
+        np.testing.assert_array_equal(rotated["gate"], states["gate"])
+        up = Rotation.from_quat(rotated["quat"][0]).apply([0., 0., 1.])
+        np.testing.assert_allclose(up, [np.sin(.1), 0., np.cos(.1)], atol=1.e-9)
+        cases = list(offsets())
+        self.assertEqual(len(set(cases)), 21)
+        self.assertEqual(cases[0], (0, 0))
+        self.assertEqual(set(cases), {(-mm, -angle) for mm, angle in cases})
+        with self.assertRaises(ValueError):
+            perturb(states, [.2, 0.], 1, 0)
+        states["gate"][-1] = 8
+        with self.assertRaises(ValueError):
+            perturb(states, [1., 0.], 1, 0)
+        samples = np.array([[.21, -1, -1], [.04, 16, 0], [0., 15, 1]])
+        hit = minimum(samples, np.array([1., 2., 3.]))
+        self.assertEqual((hit["gap_mm"], hit["time_s"], hit["contacts"]), (0., 3., 1))
+        with self.assertRaises(ValueError):
+            minimum(samples[:1], [1.])
 
     def test_wheel_and_roof_clearances_are_required_at_the_correct_gate(self):
         run = dict(evaluation_passed=True, startup_cmd=0.)

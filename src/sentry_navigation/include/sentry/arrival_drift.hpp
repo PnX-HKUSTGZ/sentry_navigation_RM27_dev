@@ -9,6 +9,34 @@ namespace sentry {
 struct ArrivalDrift {
   V2 request,aim,coast;
   bool hold;
+  // The planner projects some wall goals a few mm into free space. A
+  // residual velocity towards the wall can then carry a corner out of
+  // the swept envelope after we release the servo. Brake along the
+  // projection normal only. Neither the projection nor the acceptance
+  // radius is changed. A negative reserve can veto an early release.
+  static std::optional<ArrivalDrift> edge(const V2& projection,const V2& error,
+      const V2& velocity,const V2& previous,const V2& nominal,double delay,
+      bool brake_only=false){
+    const double offset=projection.norm();
+    if(!(offset>=.010 && offset<=.024) || !error.allFinite() ||
+       !velocity.allFinite() || !previous.allFinite() || !nominal.allFinite() ||
+       !(delay>=0. && delay<=.020) || velocity.norm()>.74 || error.norm()>.17)
+      return {};
+    const V2 inward=projection/offset;
+    const V2 coast=.14*velocity+delay*previous;
+    const double reserve=(coast-error).dot(inward);
+    if(reserve>=.013 || velocity.dot(inward)>.036) return {};
+    double trim=std::clamp(4.5*(.013-reserve),0.,.070);
+    if(brake_only){
+      // With traffic nearby only remove drive into the wall. Do not
+      // start a correction from rest or back into the approaching car.
+      const double drive=-nominal.dot(inward);
+      if(velocity.dot(inward)>=-.10 || drive<=.001 || nominal.norm()>.580001)
+        return {};
+      trim=std::min(trim,drive);
+    }
+    return ArrivalDrift{bounded(nominal+trim*inward,.58),error,coast,reserve<-.001};
+  }
   static std::optional<ArrivalDrift> pick(const V2& error,const V2& velocity,
       const V2& previous,const V2& nominal,const V2& load,double age,double delay){
     if(!error.allFinite() || !velocity.allFinite() || !previous.allFinite() ||

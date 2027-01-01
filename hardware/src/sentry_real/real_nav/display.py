@@ -184,7 +184,7 @@ class Display:
                 for i, o in enumerate(n.ctrl.watch.tracks):
                     obstacle = marker(Marker.CYLINDER, 10 + i, (1.0, 0.09, 0.04, 0.58))
                     obstacle.pose.position = point(*o.xy, z + 0.1)
-                    obstacle.scale.x = obstacle.scale.y = 2 * float(o.radius)
+                    obstacle.scale.x = obstacle.scale.y = 2 * float(o.envelope(n.pose.stamp))
                     obstacle.scale.z = 0.36
                     m.append(obstacle)
         if goal is not None:

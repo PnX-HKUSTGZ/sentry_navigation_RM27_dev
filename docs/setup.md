@@ -78,9 +78,9 @@ git -C "$RM27_REPO" cat-file -e "$(cat simulation/revision)^{commit}"
 
 首次安装的[示例地图](../maps/rmuc2027-demo.tar.xz)来自单场仿真训练，包含配准后的点云、地形、搜索索引、观测统计和文件摘要。启动时会核对图纸、构建脚本和地图资源。自行训练后，`./tools/nav adapt` 会更新 `updated` 指向的版本，详见[训练流程](../evaluation/navigation/README.md)。`.work/map` 是理想几何对照图，演示不会自动选用。
 
-### V214 评估地图
+### 五辆旁车评估地图
 
-安装脚本只准备日常演示地图。要复现五辆旁车的评估，按[复现说明](RMUC2027-V214.md#reproduce)校验并解压三张训练地图。该步骤不会切换 `.work/updated`。要核对 GPU 搜索，检查构建后生成的 `build/sentry_navigation/search_ptx.hpp` 和评估记录的 `search_backend`。
+安装脚本只准备日常演示地图。要复现五辆旁车的评估，按[V313 复现说明](RMUC2027-V313-release.md#reproduce)校验并解压三张训练地图。该步骤不会切换 `.work/updated`。要核对 GPU 搜索，检查构建后生成的 `build/sentry_navigation/search_ptx.hpp` 和评估记录的 `search_backend`。
 
 ## 4. 验证与启动
 

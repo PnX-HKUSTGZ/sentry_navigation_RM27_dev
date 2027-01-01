@@ -178,7 +178,7 @@ class Station(Node):
                 execute = self.drive and op == "goal"
                 self.preview = None
                 if execute and not self.output_ready():
-                    raise ValueError("请确认底盘订阅和唯一速度发布者")
+                    raise ValueError("请确认 IMU、底盘订阅和唯一速度发布者")
                 if c.accept(d.get("xy"), d["token"] if execute else ""):
                     step = c.path[c.lookahead()] - c.pose.xy
                     blind = np.linalg.norm(step) > self.v.goal_tolerance and not c.view.covers(step)
@@ -238,7 +238,7 @@ class Station(Node):
             old = self.frames.previous
             frame = self.frames.decode(msg, time.time())
             if old and (
-                frame.identity != old.identity or frame.stamp - old.stamp > self.v.frame_timeout
+                frame.identity != old.identity or frame.stamp - old.stamp >= self.v.frame_timeout
             ):
                 if self.mapping and (frame.identity != old.identity or frame.stamp - old.stamp > 1.0):
                     self.mapping_fault = "里程计已重启或长时间中断，只可保存中断前的数据"

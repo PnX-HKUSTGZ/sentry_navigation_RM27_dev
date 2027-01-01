@@ -2,6 +2,11 @@
 set -eo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+# Offline documentation and its checks need Python only, even without ROS.
+if [[ ${1:-} == architecture ]]; then
+  shift
+  exec python3 tools/architecture/build.py "$@"
+fi
 source "$root/simulation/profile.bash"
 unset AMENT_PREFIX_PATH COLCON_PREFIX_PATH CMAKE_PREFIX_PATH PYTHONPATH LD_LIBRARY_PATH
 unset GZ_SIM_RESOURCE_PATH GZ_SIM_SYSTEM_PLUGIN_PATH
@@ -36,6 +41,9 @@ case "$action" in
   roof-tolerance)
     prepare_clearance_kernel
     exec python3 -m evaluation.transfer.tolerance "$@";;
+  lateral-study)
+    prepare_clearance_kernel
+    exec python3 -m evaluation.transfer.lateral "$@";;
   roof-study)
     prepare_clearance_kernel
     exec python3 evaluation/transfer/roof.py "$@";;
@@ -59,7 +67,7 @@ case "$action" in
     python3 tools/terrain.py "$RM27_BASE" .work/coarse --coarse
     exit 0;;
   demo|test|inspect|run|evaluate|batch|drive-test|adapt|online|replay|occlusion|retrack|bootstrap|stress|coverage|profiles|report|tracks) ;;
-  *) echo "tools/nav {demo,build,compile,build-cuda,check,test,drawing,inspect,run,evaluate,batch,drive-test,adapt,online,audit,replay,occlusion,retrack,bootstrap,stress,coverage,profiles,report,tracks,clearance,roof-study,roof-tolerance,hinge,envelope}"
+  *) echo "tools/nav {architecture,demo,build,compile,build-cuda,check,test,drawing,inspect,run,evaluate,batch,drive-test,adapt,online,audit,replay,occlusion,retrack,bootstrap,stress,coverage,profiles,report,tracks,clearance,roof-study,roof-tolerance,lateral-study,hinge,envelope}"
      if [[ "$action" == help ]]; then exit 0; fi
      exit 2;;
 esac
@@ -93,7 +101,8 @@ case "$action" in
         prepare_clearance_kernel
         python3 evaluation/navigation/envelope.py
         python3 tests/navigation.py
-        python3 tests/rviz_demo.py;;
+        python3 tests/rviz_demo.py
+        python3 tools/architecture/build.py --check;;
   drive-test) ./simulation/sim check; exec python3 evaluation/navigation/drive_response.py;;
   inspect) exec "$NAV_BIN/sentry_inspect" "$@";;
   online) exec "$NAV_BIN/sentry_online" "$@";;

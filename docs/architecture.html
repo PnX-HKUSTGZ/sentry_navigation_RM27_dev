@@ -1,0 +1,3435 @@
+<!doctype html>
+<!-- 由 ./tools/nav architecture --sync 生成，源文件位于 tools/architecture/ -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RM27 哨兵导航图谱</title>
+<style>*{box-sizing:border-box}
+:root{
+  --ink:#152d2e;--text:#394e50;--muted:#607372;--line:#dbe4e2;
+  --paper:#f5f8f7;--jade:#007a66;--mint:#e2f5ef;--head:72px;
+  --read:clamp(370px,29vw,474px);--pad:clamp(22px,2.1vw,36px);
+  font:15px/1.65 "Avenir Next","Segoe UI Variable","PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  color:var(--ink);background:var(--paper);text-rendering:optimizeLegibility;
+}
+body{height:100dvh;display:flex;flex-direction:column;overflow:hidden;margin:0}
+button,input{font:inherit;color:inherit}
+button,a{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button{border:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0;background:none;cursor:pointer;border-radius:8px}
+button:disabled{opacity:.33;cursor:default}
+a{text-decoration:none;color:inherit}
+button:focus-visible,a:focus-visible,[tabindex]:focus-visible,summary:focus-visible{outline:3px solid #13af98;outline-offset:3px}
+button:not(:disabled):hover,a:hover{color:var(--jade)}
+.icon{height:34px;width:34px;color:#435c5c}
+.icon:not(:disabled):hover,.tools button:not(:disabled):hover{background:#eaf1ee}
+svg{display:block;flex:none}
+h1,h2,h3,p,figure,ul,ol,dl,dd{margin:0}
+[hidden],#toggle,#shade,#veil,#closeRead{display:none!important}
+header,.brand,nav,.actions,#caption,#canvasFooter,#legend,#legend span,.tools,#readerHead,#tabs,#walk,.row,.badges,.review-links{display:flex;align-items:center}
+#catalog{display:none}
+header{flex:none;height:var(--head);background:white;padding:0 clamp(20px,2.55vw,52px);border-bottom:1px solid var(--line);gap:clamp(35px,5.5vw,115px);position:relative;z-index:6}
+.brand{gap:9px;white-space:nowrap}
+.brand strong{letter-spacing:-1.2px;font:italic 900 26px/1 "Arial Black","Avenir Next",sans-serif;color:#123937;transform:skew(-5deg)}
+.brand span{font-size:16px;letter-spacing:.5px;font-weight:650;border-left:1px solid #d4dfdc;line-height:20px;padding-left:15px;margin-left:7px}
+#nav{height:100%;gap:clamp(27px,3vw,60px);color:#4c5f60;white-space:nowrap}
+#nav a{position:relative;height:100%;display:flex;align-items:center;font-weight:500}
+#nav .active{font-weight:700;color:var(--jade)}
+#nav .active:after{content:"";position:absolute;bottom:-1px;width:100%;height:3px;background:#069d84;border-radius:4px 4px 0 0}
+.actions{margin-left:auto;gap:16px}
+#find{justify-content:start;color:#637575;background:#f4f7f6;padding:0 10px 0 13px;border:1px solid #e3e9e7;font-size:13px;height:37px;width:clamp(180px,17vw,265px);gap:10px}
+#find svg{width:17px}
+#find:hover{border-color:#7fada5}
+kbd{margin-left:auto;font:13px/20px "Segoe UI",sans-serif;background:white;width:21px;border:1px solid var(--line);border-radius:5px}
+#current{font-size:14px;font-weight:650;gap:5px;letter-spacing:.3px;position:relative;line-height:1;padding:10px 0 10px 20px}
+#current:before{position:absolute;left:0;content:'';height:20px;width:1px;background:var(--line)}
+main,#workspace,#canvas,#reader{min-width:0;min-height:0;display:flex;flex:1}
+main,#canvas,#reader{flex-direction:column}
+#warning{background:#fff2d9;color:#805022;flex:none;border-radius:0;font-size:13px;padding:6px 9px}
+#canvas{position:relative;isolation:isolate}
+#canvas:before{content:'';position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background-image:url("data:image/svg+xml,%3Csvg width='100' height='100' viewBox='0 0 100 100' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M50 46v8m-4-4h8' stroke='%238ba7a4' stroke-opacity='.42'/%3E%3C/svg%3E"),radial-gradient(#d2dedc .72px,transparent .98px);
+  background-size:100px 100px,20px 20px;background-position:50% 50%;mask-image:linear-gradient(transparent,#000 20%,#000 84%,transparent)}
+#caption{justify-content:space-between;gap:14px;padding:24px var(--pad) 0}
+#chapters{gap:3px;overflow-x:auto;scrollbar-width:none;scroll-padding-inline:4px;padding:4px;background:#e7edeb;border-radius:11px;flex:none;max-width:calc(100% - 124px)}
+#chapters a{white-space:nowrap;display:block;padding:7px clamp(9px,1.07vw,21px);font-size:14px;line-height:1.6;font-weight:500;color:#496061;border-radius:8px;outline-offset:-2px}
+#chapters .active{background:white;color:#006d5e;font-weight:650;box-shadow:0 1px 4px #2238331a,0 1px 2px #2238330c}
+#chapters a:hover{color:#007864}
+.primary{background:#123c39;color:white;border-radius:10px;padding:10px 17px;font-size:14px;white-space:nowrap;gap:8px;font-weight:550;box-shadow:0 2px 5px #264f4812}
+.primary:not(:disabled):hover{background:#006c5c;color:#fff}
+#tour{height:42px}
+#tour svg{color:#72ebcf}
+#summary{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#viewport{position:relative;overflow:hidden;flex:1;min-height:0;cursor:grab;user-select:none;touch-action:none;outline-offset:-4px}
+#viewport.dragging{cursor:grabbing}
+#diagram,#wires,#cards{position:absolute;inset:0;pointer-events:none;transform-origin:0 0}
+#wires{overflow:visible}
+.node{position:absolute;flex-direction:column;pointer-events:auto;border:1.5px solid transparent;gap:4px;border-radius:20px;line-height:1.3;outline-offset:3px}
+.node .model{width:140px;height:88px;pointer-events:none;transition:transform .22s cubic-bezier(.24,.75,.25,1)}
+.node b{font-size:18px;letter-spacing:.2px;display:block;font-weight:660}
+.node small{display:block;margin-top:4px;font-size:13px;color:#566e6c}
+.node:hover .model{transform:translateY(-3px)}
+.node:hover{background:#ffffff99}
+.node.chosen{color:var(--jade);background:linear-gradient(150deg,#f5fffc 10%,#dbf3ec);border-color:#009e82;box-shadow:0 0 0 4px #0db79413,0 5px 16px #1245360c}
+.chosen small{color:#15695c}
+.node .number{position:absolute;right:5px;top:4px;width:23px;border-radius:50%;background:#263e3c;color:white;line-height:23px;font-size:12px;font-weight:700}
+.chosen .number{background:#00765f}
+.pending{position:absolute;width:10px;height:10px;border-radius:50%;left:9px;top:10px;background:#f19838;box-shadow:0 0 0 3px #fff}
+.small .model{width:108px;height:69px}
+.small .node{gap:0;border-radius:14px}
+.small .node b{font-size:16px;line-height:1.2;max-width:100px}
+.small .node small{display:none}
+#canvasFooter{flex:none;justify-content:space-between;gap:12px;padding:0 var(--pad) 23px}
+#legend{color:#516568;font-size:12.5px;gap:20px}
+#legend span{white-space:nowrap;gap:8px}
+.tools{background:#fff;border-radius:10px;border:1px solid var(--line);padding:4px;color:#354c4c;box-shadow:0 2px 4px #29423707}
+.tools button{min-width:34px;height:31px}
+.tools svg{width:17px}
+#percent{width:50px;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+#fit{position:relative;margin-left:8px}
+#fit:before{content:'';height:16px;width:1px;position:absolute;left:-4px;background:var(--line)}
+#reader{flex:0 0 var(--read);background:white;border-left:1px solid var(--line);--in:clamp(24px,2vw,35px)}
+#readerHead{flex:none;padding:26px var(--in) 18px;gap:7px}
+#readerHead h2{font-size:26px;line-height:1.38;font-weight:690;letter-spacing:.2px}
+#prev{margin-left:auto}
+#readerHead .icon{width:29px;height:29px;border:1px solid #dae4e0;border-radius:8px}
+#readerHead svg{width:16px}
+#count{font-size:13px;font-variant-numeric:tabular-nums;color:#627474;white-space:nowrap;padding:0 3px}
+#count b{color:#1d3935}
+#detail{padding:0 var(--in) 25px;overflow:auto;min-height:0;scrollbar-width:thin;scrollbar-color:#c7d6d3 transparent}
+.field{position:relative;overflow:hidden;border-radius:14px;background:#142b30}
+.field canvas{width:100%;display:block;aspect-ratio:900/452}
+.field figcaption{position:absolute;left:0;bottom:0;color:#c6e2dc;font-size:12px;letter-spacing:.6px;line-height:20px;background:#142b30e8;padding:3px 12px 6px;border-radius:0 9px 0 0}
+.field button{position:absolute;right:10px;width:28px;height:28px;color:white;background:#123133dc;border:1px solid #c3f5e655;border-radius:7px}
+.field button:focus-visible{outline-color:#aaffea}
+.field button:not(:disabled):hover{background:#195750;color:#fff}
+.field [data-enlarge]{top:10px}
+.field [data-run]{bottom:11px;width:32px;height:32px;border-radius:50%;background:#f6fffc;color:#14312d}
+.field [data-run] svg{margin-left:1px}
+.map-view [data-enlarge]{display:none}
+.intro{font-size:15px;line-height:1.85;margin:18px 0 14px;color:#344949}
+#tabs{border-bottom:1px solid var(--line);gap:clamp(20px,1.9vw,30px)}
+#tabs button{position:relative;color:#627573;padding:10px 0;font-size:14px;border-radius:0}
+#tabs button[aria-pressed=true]{color:var(--jade);font-weight:650}
+#tabs button[aria-pressed=true]:after{content:'';position:absolute;bottom:-1px;left:0;right:0;height:2px;background:#009c83}
+.section{padding-top:20px;font-size:14px;color:var(--text);line-height:1.8}
+.section ol{list-style:none;counter-reset:step;padding:0}
+.section ol li{counter-increment:step;position:relative;padding:0 0 13px 34px}
+.section ol li:last-child{padding-bottom:0}
+.section ol li:before{position:absolute;left:0;top:1px;content:counter(step);border-radius:50%;background:#e3f4ef;color:#006e5e;width:23px;line-height:23px;text-align:center;font-size:12px;font-weight:700}
+.section ol li:not(:last-child):after{content:'';position:absolute;left:11px;top:27px;bottom:2px;width:1px;background:#cde2dc}
+#detail h3{font-weight:650;color:#1b3534;font-size:15px;margin:22px 0 8px}
+.badges{gap:7px;flex-wrap:wrap}
+.badges button,.review-links button,.neighbors button{font-size:13px;color:#29544f;gap:5px;padding:4px 9px;background:#f0f5f3;border:1px solid #e0e9e6;line-height:1.72;border-radius:7px}
+.badges button[aria-expanded=true]{background:var(--mint);border-color:#72c4b0;color:#006050}
+.badges button[aria-expanded=true] svg{transform:rotate(180deg)}
+#explain,.pending-note{margin:12px 0;font-size:14px;line-height:1.8;padding:13px 15px;background:#eef8f5;border-radius:9px;color:#284f47}
+.pending-note{margin:0 0 12px;color:#794318;background:#fff2df}
+.section dl>div,.section ul li{padding-bottom:15px;margin-bottom:15px;border-bottom:1px solid var(--line)}
+.section dt,.section ul b{font-weight:650;color:#1e3936}
+.section ul{list-style:none;padding:0}
+.section small,.section code{display:block;overflow-wrap:anywhere}
+.section small{color:#637874;font-size:12px}
+.neighbors{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}
+.neighbors:empty{display:none}
+.section em{float:right;font-size:13px;font-style:normal;color:var(--jade)}
+.more{width:100%;margin-top:23px;padding:11px 15px;border:1px solid #d2dfdb;justify-content:space-between;color:#1e5148;font-weight:550;font-size:14px;border-radius:9px}
+.more:hover{background:#f3f9f7}
+#walk:not(:empty){margin-top:auto;padding:14px var(--in);border-top:1px solid var(--line);justify-content:space-between;gap:8px;font-size:14px}
+#walk button{white-space:nowrap}
+article{overflow:auto;padding:clamp(28px,4vw,70px) clamp(25px,6vw,120px) 80px}
+article>*{max-width:1030px;margin-inline:auto}
+article h1{font-size:32px;line-height:1.45;letter-spacing:-.3px}
+article>p{color:var(--muted);margin-top:5px;font-size:15px}
+article h2{font-size:19px;margin-top:35px;margin-bottom:10px}
+.grid,.history,.revision{background:#fff;border:1px solid var(--line);border-radius:16px;padding:0 24px}
+.info{display:grid;grid-template-columns:235px 1fr 195px;gap:22px;text-align:left;width:100%;border-radius:0;padding:21px 0;font-size:14px}
+.info+.info,.history .revision+.revision{border-top:1px solid var(--line)}
+.info strong,.info small{display:flex;align-items:center;gap:10px;font-size:15px}
+.info p,.revision p{color:#465d5e;line-height:1.85}
+.info small,.revision button{color:var(--jade);font-size:13px;justify-content:flex-end;gap:4px}
+.tile{display:inline-flex;justify-content:center;align-items:center;width:37px;height:37px;border-radius:10px;background:var(--mint);color:var(--jade);flex:none}
+.revision{padding:22px 25px}
+.revision p{max-width:75ch;margin:9px 0;font-size:14px}
+.revision strong{font-size:17px}
+.revision b{color:var(--jade);font-size:15px;margin-right:22px}
+.history .revision{padding:24px 0 24px 86px;border:0;border-radius:0;position:relative}
+.history .revision b{position:absolute;left:5px}
+.review-links{gap:8px;flex-wrap:wrap;margin:16px 0}
+code{font-size:13px;overflow-wrap:anywhere}
+dialog{width:min(545px,92vw);border:none;border-radius:18px;color:var(--ink);padding:0;max-height:88dvh;box-shadow:0 25px 90px #08262240}
+dialog::backdrop{background:#172c2cc2;backdrop-filter:blur(4px)}
+dialog .row{padding:15px 21px;gap:11px;border-bottom:1px solid var(--line)}
+dialog h2{font-size:18px}
+dialog .row button{margin-left:auto}
+dialog input{border:0;outline:none;color:var(--ink);flex:1;min-width:0;font-size:16px}
+#results{max-height:57dvh;overflow:auto;padding:9px}
+#results button{width:100%;justify-content:start;text-align:left;gap:12px;padding:11px 13px}
+#results button:hover{background:#f2f8f6}
+#results small{display:block;color:#667977;font-size:13px}
+#results button>svg:last-child{margin-left:auto}
+#results p,.guide{padding:22px}
+.guide p{margin-bottom:14px;line-height:1.85;color:var(--text)}
+.guide b{color:var(--ink)}
+.map-view{width:min(94vw,920px)}
+.map-view .field{border-radius:0}
+.map-view>p{font-size:14px;background:white;padding:16px 20px}
+.map-view [data-run]{width:46px;height:46px;bottom:16px;right:16px}
+.focus #reader,.focus header{display:none}
+@media(min-width:921px){
+  #reader{display:flex}
+}
+@media(max-width:1280px){
+  :root{--head:64px;--pad:21px;--read:356px}
+  #chapters a{font-size:13px;padding-inline:10px}
+  #reader{--in:22px}
+  #readerHead{padding-top:22px;padding-bottom:16px}
+  #readerHead h2{font-size:24px}
+  .section ol li{padding-bottom:11px}
+  #caption{padding-top:19px}
+  #canvasFooter{padding-bottom:18px}
+  #legend{gap:14px}
+  #legend span{gap:5px}
+}
+@media(min-width:921px) and (max-width:1110px){
+  :root{--read:323px;--pad:15px}
+  #reader{--in:18px}
+  #chapters{max-width:calc(100% - 94px)}
+  #chapters a{font-size:12.5px;padding-inline:7px}
+  #tour{font-size:13px;padding-inline:10px;gap:4px}
+  #legend{font-size:11px;gap:9px}
+  #legend svg{width:19px}
+  .tools button{min-width:29px}
+  #readerHead h2{font-size:21px}
+  .intro{font-size:14px}
+  #walk .primary{padding-inline:8px}
+}
+@media(max-width:920px){
+  header{gap:24px;padding-inline:18px}
+  #reader{display:none;position:fixed;inset:auto 0 0;max-height:78dvh;background:white;z-index:9;border-radius:21px 21px 0 0;width:100%;border:0;--in:max(22px,calc((100vw - 560px)/2))}
+  .reading #reader{display:flex}
+  #closeRead{display:flex!important;margin-left:6px}
+  .reading #shade,.menu #veil{display:block!important;position:fixed;border-radius:0;inset:0;z-index:8;background:#10292277}
+  #readerHead h2{font-size:22px}
+  #readerHead{padding:17px var(--in)}
+  .actions{gap:10px}
+  .brand span{display:none}
+  .info{grid-template-columns:180px 1fr;gap:8px 16px}
+  .info small{grid-column:2;justify-content:start}
+  .field canvas{max-height:42dvh}
+  #detail .field canvas{max-height:23dvh;object-fit:contain}
+  .map-view canvas{object-fit:contain}
+}
+@media(max-width:745px){
+  :root{--head:60px;--pad:14px}
+  #nav{display:none;position:absolute;z-index:7;inset:100% 0 auto;height:auto;flex-direction:column;background:white;gap:0;align-items:stretch;padding:6px 16px 18px;border-top:1px solid var(--line)}
+  #nav a{padding:12px}
+  #nav .active:after{display:none}
+  .menu #nav{display:flex}
+  .menu #veil{z-index:5}
+  header{padding-inline:13px;gap:9px}
+  #toggle{display:flex!important}
+  #find{background:none;border:0;justify-content:center;width:33px;padding:0;color:var(--ink)}
+  #find svg{width:20px}
+  #find span:nth-child(2),#find kbd,#current:before{display:none}
+  .actions{gap:4px}
+  #current{padding:6px 8px;font-size:13px;gap:2px}
+  .brand strong{font-size:23px}
+  .brand svg{width:31px}
+  .brand{gap:6px}
+  #caption{gap:8px;padding-top:12px;align-items:center}
+  #chapters{display:none}
+  #catalog{display:inline-flex;font-size:17px;font-weight:650;gap:9px;padding:5px 4px}
+  #catalog svg{border-radius:4px;background:#e5eeec;width:21px;height:21px;padding:3px}
+  #summary{position:static;width:auto;height:auto;clip-path:none;margin:9px 18px 0;font-size:13px;line-height:1.6;color:var(--muted)}
+  #tour{font-size:13px;height:37px;padding:7px 9px;gap:4px}
+  #canvasFooter{gap:8px;flex-wrap:wrap;padding-bottom:14px}
+  #legend{font-size:11px;gap:9px}
+  #legend span{gap:4px}
+  #legend svg{width:18px}
+  .tools{padding:2px;margin-left:auto}
+  .tools button{min-width:27px}
+  #percent{width:39px;font-size:11px}
+  .grid,.history,.revision{padding-inline:17px}
+  .info{grid-template-columns:1fr;gap:10px}
+  .info small,.history .revision b{position:static;grid-column:1;display:block}
+  .info small svg{display:inline-block;vertical-align:middle}
+  .history .revision{padding:18px 0}
+  article{padding-inline:16px}
+  article h1{font-size:26px}
+}
+@media(max-height:720px){
+  :root{--head:56px}
+  #caption{padding-top:12px}
+  #canvasFooter{padding-bottom:12px}
+  #readerHead{padding-block:12px}
+  .intro{margin-block:12px}
+}
+@media(min-width:410px) and (max-width:745px){
+  .brand span{display:inline-block;font-size:14px;padding-left:10px;margin-left:5px}
+}
+@media(max-width:492px){
+  #legend span:nth-child(2){display:none}
+  #legend svg{width:15px}
+  #canvasFooter{gap:7px}
+}
+@media(max-width:360px){
+  #readerHead{padding-inline:14px;gap:4px}
+  #readerHead h2{font-size:19px}
+  #walk{padding-inline:14px}
+  #walk .primary{padding-inline:9px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="#overview" data-page="overview" aria-label="RM27 哨兵导航首页">
+    <svg width="39" height="36" viewBox="0 0 42 38" fill="none" aria-hidden="true">
+      <path d="M1 31 19 2l5 9-9 15 9-5 4 7-22 8z" fill="#103b39"/>
+      <path d="M22 2h10l9 34-9-4-6-19z" fill="#08a58b"/>
+      <circle cx="21.5" cy="18" r="2.7" fill="#ee783b"/>
+    </svg>
+    <strong>RM27</strong><span>哨兵导航</span>
+  </a>
+  <nav id="nav" aria-label="主导航">
+    <a href="#overview" data-page="overview">算法图谱</a>
+    <a href="#stack" data-page="stack">技术栈</a>
+    <a href="#history" data-page="history">版本记录</a>
+  </nav>
+  <div class="actions">
+    <button id="find" aria-label="搜索模块或算法"><span data-icon="search"></span><span>搜索模块或算法</span><kbd>/</kbd></button>
+    <button id="help" class="icon" aria-label="阅读指南" title="阅读指南" data-icon="help"></button>
+    <button id="current" data-page="history" title="查看版本记录"></button>
+    <button id="toggle" class="icon" aria-label="主导航" aria-expanded="false" data-icon="menu"></button>
+  </div>
+</header>
+<button id="veil" aria-label="关闭菜单"></button>
+<main>
+  <button id="warning" data-page="history" hidden></button>
+  <div id="workspace">
+    <section id="canvas" aria-label="算法流程图" aria-describedby="summary">
+      <div id="caption">
+        <button id="catalog" aria-label="切换流程图"></button>
+        <nav id="chapters" aria-label="流程图目录"></nav>
+        <button class="primary" id="tour"></button>
+      </div>
+      <p id="summary"></p>
+      <div id="viewport" tabindex="0" aria-label="可拖动流程图，左右方向键切换模块">
+        <div id="diagram"><svg id="wires" aria-hidden="true"></svg><div id="cards"></div></div>
+      </div>
+      <div id="canvasFooter">
+        <div id="legend"></div>
+        <div class="tools">
+          <button id="minus" data-icon="minus" title="缩小" aria-label="缩小"></button>
+          <button id="percent" title="恢复默认缩放"></button>
+          <button id="plus" data-icon="plus" title="放大" aria-label="放大"></button>
+          <button id="fit" data-icon="fit" title="适应画布" aria-label="适应画布"></button>
+          <button id="expand" data-icon="expand" title="专注视图" aria-label="专注视图"></button>
+        </div>
+      </div>
+    </section>
+    <button id="shade" aria-label="关闭模块解读"></button>
+    <aside id="reader" aria-label="模块解读">
+      <div id="readerHead">
+        <h2 id="moduleTitle" aria-live="polite"></h2>
+        <button id="prev" class="icon" title="上一个模块" aria-label="上一个模块" data-icon="left"></button>
+        <span id="count"></span>
+        <button id="next" class="icon" title="下一个模块" aria-label="下一个模块" data-icon="right"></button>
+        <button id="closeRead" class="icon" aria-label="关闭解读" data-icon="close"></button>
+      </div>
+      <div id="detail"></div>
+      <div id="walk"></div>
+    </aside>
+  </div>
+  <article id="other" hidden></article>
+</main>
+<dialog id="modal" aria-label="搜索和帮助"></dialog>
+<noscript>请在浏览器中启用 JavaScript 查看架构图。</noscript>
+<script id="architecture" type="application/json">{
+ "terrain": {
+  "width": 146,
+  "height": 75,
+  "cells": "GGGGGGIGGIHGGGGGGGGGHOOOOOOOOQRQOQQQQORRQOOOOOOOOOOOOOOOOOOOOOOOOOIIIIIOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOIGGGGGGGGGGGGGGGGGGG0GGKSIIIIG000000000GO8888888ABBABBBBBBBB88888888888888888888888888888888888888888888888888888888888888888888888888888888888888OGGGGGGGGGGGGGGGGGGGGGGIQIIIIG000000000GP8888888AABABBBAABBA88888888888888888888888888888888888888888888888888888888888888888888888888888888888888OGGGGGGGGGGGGGGGGGGGKMMMIIIIIG000000000GP8888888AAAOBBBAABRQ88888888888888888888888888888888888888888888888888888888888888888888888888888888888888PGGGGIGSSMGGGGGGGGGGMMMMGIIIIG000000000GP8888888AABABABBBARQ88888888888888888888888888888888OOOOOOO88OOOOOOOOO888888888888888888888888888888888888PGGGGGGIIMMMGGGGGGGGMMMMGIIII0000000000HP8888888AABRBBBBBABB888888888888888888888888OOOOOOOKIHHHHHHOOHHHHHHHHGIM8888888888888888888888888888888888PGGGGMKGGGMGGGGGGGGGGMMIGIIII0000000000HP8888888ABBRBBBBBBBQ88888888888888888888888888888653200000000000000000035888888888888888888888888888888888OGGGOOKGGGOOOGGGGGGGGGIIIIIII0000000000GP8888888AABAABBBB8BQ88888888888888888888888888888653200000000000000000013688888888888888888888888888888888OGGGOOKGGGMGGGGGGGGG0GGMSIIII0000000000JP8888888AABAABBBOBBQ88888888888888888888888888888653100000000000000000001478888888888888888888888888888888OGGGGGIIMMMMGGGGGGGG0GMMPKHIHH000000000HP8888888OQQOOBBAOORQ8OOOOO88888888888888888888888MLJIGGGGGGG0000000000000258888888888888888888888888888888OGGGGGGMGGGGGGGGGGGG0MQQQOH000000000000HP888888OOOOOOOOOOOOOHHGHHHO888OO8888888888888888POOOOOOOOOMI0000000000000036888888888888888888888888888888OGGGGGGGGGGGGGGGGGGG0GOIIIH000000000000GO8888888OOOOPONMKJIHGGGGGGH666MPAAAAAAAAAAAAAAAAAAAAAAAAAAAQG000000000000013688888888888888888888888888888OGGGGGGGGKKKGGGGGGGG0OQIIIH000000000000HP8888888888887653210000000J4444KSCCCCCCCCCCCCCCCCCCCCCCCCCCCSG00000000000001588888888888888888888888888888OGGGGGKKKKKKOGGGGGGG0KKIIIH000000000000HO8888888888887543210000000122221JSCCCCCCCCCCCCCCCCCCCCCCCCCCSM00000000000001268888888888888888888888888888OGGGGGGGKKKKOQGGGGGG0GOQQNH000000000000GO8888888888876532100000000000110HSCCCCCCCCCCCCCCCCCCCCCCCCCCCSH0000000000000146888888888888888888888888888OGGGGGGGKKKOQQQGGGGG00GGGG0000000000000GO88888888888754320000000000000001HSCCCCCCCCCCCCCCCCCCCCCCCCCCCSG000000000000014788888888888888888888888888OGKIIGGGGKKQSSSGGGGG0000000000000000000GO888888888876532100000000000000001HSSSCCCCCCCCCCCCCCCCCCCCCCCCCSG00000000000012588888888888888888888888888OOUOIGGGGKOSSSSGGGGG0000000000000000000HP888888888875432000000000000000011GSSSCCCCCCCCCCCCCCCCCCCCCCCCCSH00000000000000368888888888888888888888888OOOIIIGGGKQQQQQGGGGG0000000000000000000GOOOOOOOOOOOMLJIH000000000000000000GGSSSCCCCCCCCCCCCCCCCCCCCCCCCCSG0000000000000137888888888888888888888888OOOOOOOOGGSSSSSGGGGG0000000000000000000GHOOOOOOHGHHQONMJG00000000000000000HSSSCCCCCCCCCCCCCCCCCCCCCCCCCCCSG000000000000025788888888888888888888888OOGOOOOOGGGSSSSGGGGG000000000000000000000000000000000000000000000000000000SSSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSG00000000000002588888888888888888888888OGGOOOOGGGGGSSSGGGGG00000000000000000000000000000000000000000000000000000HSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSH0000000000000147888888888888888888888OGGGGOGGGGGGGSSSGGGGG0000000000000000000000000000000000000000000000000000GSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSH000000000000014666667666767776677777NGGGJGGGGGGGGSSSGGGGG0000000000000000000000000000000000000000000000000000GSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSG000000000000112323233333333333333333GGGKKGGGGGGGSSHGGGGG0000000000000000000000000000000000000000000000000000SCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSG00000000000000000000001000000000100GGGGGGGGOGGGGH0000GG000000000000000000000000000000000000000000000000000GSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSM0000000000000000000000000000000000000000GGGGGGG000000GG00000000000000000000000000000000000000000000000000GMSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSH000000000000000000000000000000000000000GOOPOOO000000GG0000000000000000000000000000000000000000000000000GGOSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSGG0000000000000000000000000000000000000GOOOOOH000000GG0000000000000000000000000000000000000000000000000GMOSCCCCCCCCCCCCCCCCCCCCCCCDCCCCCCCCCCCCCCSOG000000000000000000000000000000000000000GGGG0000000GGGG000000000000000000000000000000000000000000000GGGOOSCCCCCCCCCCCCCCCCCCCDDEEEDCCCCCCCCCCCCSSOMG00000000000000000000000000000000000000000000000GGGGGGI00000000000000000000000000000000000000000000GGGOOSCCCCCCCCCCCCCCCSDTUEUSSSUEDCCCCCCCCCCSSOOGG000000000000000000000000000010000000000000000GGGGGGGOH0000000000000000000000000000000000000000000GGOOOSCCCCCCCCCCCCCSSSUVVUSSSSSSEDCCCCCCCCCSSOOOGG0000000000000000000000000000000000000000000GGGGGGGGOI0000000000000000000000000000000000000000000GGOOPSCCCCCCCCCCCCSCCUUUUUUSSSSSUEDCCCCCCCCSSOOOMG0000000000001010000000000000000000000000000GGGGGGGGOL00000000GGGGG000000000000000233331000000000GMOOPSCCCCCCCCCCCCSCUUUUUUUUUSSSSSUCCCCCCCCSSOOOOG000000000222331000000000000000HLIJGG0000000GGGGGGGGOL000000GGGGGGG000000000000001K5665J100000000GOOOPSCCCCCCCCCCCDUUUUUUUUUUUUSSSSSCCCCCCCCSSOOOOG00000000HK5565J10000000000000HMOOOOH0000000GGGGGGGGOL000000GGGGGGGG0000000000000JL6666LI00000000GOOOPSCCCCCCCCCCDUVUUUUUUUUUUUSSSSSCCCCCCCCSSOOOOG00000001J56666LI000000000000GNOQOOOOH000000GGGGGGGGOM000000GGGGGGGGG000000000001K666666J1000000GGOOOPSCCCCCCCCCDUVVVUUUUUUUUUUUSSSSCCCCCCCCSSOOOOG0000000HK666666J100000000000HOOOOOOOJ000000HOGGGGGGOM000000GGGGGGGGG000000000002L666666L2000000GGOOOPSCCCCCCCCCUSSVVVUUUUUUUUUUUSSUCCCCCCCCSSOOOOG0000001IL666666L200000000000HOOOSOOOJ000000IOGGGGGGOM000000GGGGGGGGG000000000002KM6666MK1000000GGOOOPSCCCCCCCCCSSSSUVVUUUUUUUUVVVUDCCCCCCCCSSOOOOG0000000HL66666LJ100000000000HOPOOOOOJ000000IOGGGGGGGH000000GGGGGGGG0000000000000JL6666L20000000GGOOOPSCCCCCCCCCSSSSSUUUUUUUUUUVVUDCCCCCCCCCSSOOOOG00000000JL6666K2000000000000GNOOOOOOJ000000IOGGGGGGGG000000GGGGGGG000000000000001J5655J10000000GGOOOPSCCCCCCCCCSSSSSSUUUUUUUSSUUCCCCCCCCCCCSSOOOOG00000000135555J10000000000000HMOOOOOG000000IOGGGGGGGG00000000GGGG000000000000000023333100000000GGOOOOSCCCCCCCCCSSSSSSSUUVUUUUSSSCCCCCCCCCCCSSOOOGG000000000233322000000000000000HLMOLG0000000IOGGGGGGGG0000000000G00000000000000000000000000000000GHOOOSCCCCCCCCCCSSSSSSSUUUUUUSCSCCCCCCCCCCCSSOOOGG0000000000000000000000000000000GGG000000000IOGGGGGGGG0000000000000000000000000000000000000000000GGOPOSCCCCCCCCCCDESSSSSSUVVUUSSCCCCCCCCCCCCSSOOGGG0000000000000000000000000000000000000000000IOGGGGGGGG00000000000000000000000000000000000000000000GHOOSCCCCCCCCCCCCESSSSSUUUTSSCCCCCCCCCCCCCSSOOGG00000000000000000000000000000000000000000000GOGGGGGG00000000000000000000000000000000000000000000000GHOSCCCCCCCCCCCCDEUUUDDCSCCCCCCCCCCCCCCCCSOOGGG000000000000000000000000000000000000000000000GGGGG00000000000000000000000000000000000000000000000000GHSCCCCCCCCCCCCCCDCCCCCCCCCCCCCCCCCCCCCCSOOGG0000000000000000000000000000000000000000000000000GG000000GOOGGG000000000000000000000000000000000000000HSSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSOHGG0000000000000000000000000000000000000000000000000GG00000GOOOOOO0000000000000000000000000000000000000000HSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSOG000000000000000000000000000100000000000000000000000GGGGGGGGGOOOOOGGGGG000000000000000000000000000000000000HSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSG0000000000000000000000000000000000000000000000000000GGGGGGHGGGOOGGGGGGG0000000000000000000000000000000000001HSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSG0000000000000000000000000000000000000000000000000000GGGGGGQQIIIGGGJHGGG2222232233323333333333310000000000000HKCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCS00000000000000000000000000000000000000000000000000000GGGGHOQQQIIGGGKMHGGL6666666666666666666665410000000000000HSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSG00000000000000000000000000000000000000000000000000000GGGGOOOQQQIGGGSSGGGO88888888888888888888886300000000000000HSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSG00000000000000000000000000000000000000000000000000000GGGGOOOQQQQGGSSSGGOO88888888888888888888888520000000000000HMSCCCCCCCCCCCCCCCCCCCCCCCCCCCCCSG00000000000000000GGGGGGGGGGGGGGGG000000000000000000000GGGGOOOOQQGGGSSGGOOO888888888888888888888887410000000000000HSCCCCCCCCCCCCCCCCCCCCCCCCCCSSSSG00000000000000000GIMMOQQOOOOOOOOOOH0000000000000000000GGGGOOOOOOGGSSSGOOOO8888888888888888888888886310000000000000HSCCCCCCCCCCCCCCCCCCCCCCCCCSSSGG00000000000000000013456O888888888PHG000000000000000000GGGGOOOOOGGGOOOOOOOO8888888888888888888888888530000000000000GGSCCCCCCCCCCCCCCCCCCCCCCCCSSSGG000000000000000000234678888888888OHG000000000000000000GGGGOOOOGGGGGOOOQOOO88888888888888888888888887510000000000000GSCCCCCCCCCCCCCCCCCCCCCCCCSSSSG000000000000000001345688888888889OHG000000000000000000GGGGOOOGGGGGGGOOQIOO888888888888888888888888887310000000000000HSCCCCCCCCCCCCCCCCCCCCCCCCCSSGG00000000000000012346788888888888OG0000000000000000000GGGGOOOGGGGGGGMQOGGO8888888888888888888888888885300000000000000ISCCCCCCCCCCCCCCCCCCCCCCCCCCSH00000000000000013456888888888888PH000000000000HMMMH00GGGGGQOGGGGGGGMMGGGO8888888888888888888888888887520000000000000GSCCCCCCCCCCCCCCCCCCCCCCCCCCCSH1111110000000123567888888888888PH000000000000LPQQOG0GGGGGGMGGGGGGGKGGGGO88888888888888888888888888887410000000000000HSCCCCCCCCCCCCCCCCCCCCCCCCCCCSJ3333J0000000134568888888888888PH000000000000HIIIOG0GGGGGGGGGGGGGGGGGGGO888888888888888888888888888886300000000000000HQAAAAAAAAAAAAAAAAAAAAAAAAAAQML666KGGGGGGHIJLMNOOPPOO8888888OH000000000000IIIQQG0GGGGGGGGGGGGGGGGGGGO888888888888888888888888888888520000000000000GOOOOOOOOOOP88888888888888888OO888NHHGHHHOOOOOOOOOOOO8888888PH00000000000GIOQQQG0GGGGGGGGGGGGGGGGGGGO8888888888888888888888888888886410000000000000GGGGGGHIKLN88888888888888888888888OOOOO8QAAAAABAAAAA8888888PG000000000GHHHOOOGG0GGGGGGGGGGGGGGGGGGGO88888888888888888888888888888886310000000000000000001235788888888888888888888888888888AAAQAABAAAAQO888888PG000000000GIIIIGGGG0GGGGGGGOOOGGGGGGGGGO88888888888888888888888888888888530000000000000000000235788888888888888888888888888888QAAAAAAAAAAA8888888PH000000000GIIIIOGGG0GGGGGGGGOOGGGKOOGGGO8888888888888888888888888888888874IG00000000000000000235788888888888888888888888888888AABAAABAAAAA8888888PG000000000HIIIIIIIGGHGGGGGGGOOGGGKOOGGGO888888888888888888888888888888888OOOOOOOOOOOOOOOOOOOHJLMOOOOO8888888888888888888888888AAAQAAABAAAA8888888PH000000000HIIIIGMMMGGGGGGGGGKIIIIGGGGGGO88888888888888888888888888888888888888888888888888888OOOOOOO88888888888888888888888888AAAQAABAAAAQ8888888PG000000000GIIIIGMMMMGGGGGGGGGGGSSSGGGGGO88888888888888888888888888888888888888888888888888888888888888888888888888888888888888AAAAAQBAAQAQ8888888PG000000000HIIIIIMMMGGGGGGGGGGGGGGGGGGGGO88888888888888888888888888888888888888888888888888888888888888888888888888888888888888AAAAAAAAAQAA8888888PG000000000GIIIIMIIGGGGGGGGGGGGGGGGGGGGGO88888888888888888888888888888888888888888888888888888888888888888888888888888888888888ABAQAQAAAAAQ8888888PG000000000GIIIIOGGGGGGGGGGGGGGGGGGGGGGGGOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOQRQQQQOQQOOQOOOOOOOGGGGGGGGGGGGIIIIIGGGGG",
+  "gates": [
+   {
+    "x": 73.25,
+    "y": 2.872,
+    "axis": [
+     1,
+     0
+    ],
+    "width": 3.75,
+    "length": 2.0,
+    "floor": 0.2,
+    "clearance": 0.25
+   },
+   {
+    "x": 77.0,
+    "y": 7.725,
+    "axis": [
+     1,
+     0
+    ],
+    "width": 3.75,
+    "length": 1.5,
+    "floor": 0.0,
+    "clearance": 0.25
+   },
+   {
+    "x": 49.529,
+    "y": 11.0,
+    "axis": [
+     0,
+     1
+    ],
+    "width": 3.5,
+    "length": 1.5,
+    "floor": 0.17,
+    "clearance": 0.25
+   },
+   {
+    "x": 96.178,
+    "y": 64.25,
+    "axis": [
+     0,
+     1
+    ],
+    "width": 3.5,
+    "length": 1.5,
+    "floor": 0.16,
+    "clearance": 0.26
+   },
+   {
+    "x": 68.25,
+    "y": 67.284,
+    "axis": [
+     1,
+     0
+    ],
+    "width": 3.75,
+    "length": 1.5,
+    "floor": 0.0,
+    "clearance": 0.25
+   },
+   {
+    "x": 72.5,
+    "y": 72.133,
+    "axis": [
+     1,
+     0
+    ],
+    "width": 3.75,
+    "length": 2.0,
+    "floor": 0.2,
+    "clearance": 0.25
+   }
+  ],
+  "origin": [
+   -14.6,
+   -5.86
+  ],
+  "resolution": 0.2
+ },
+ "base": {
+  "version": "V336",
+  "tag": "freeze/RMUC2027-V336",
+  "commit": "f9d1e55e22ef487770b677c06d9bde932e400d29",
+  "algorithm": "50b1b3aa7ebe43f3eb655677c7b0c9a76314e248"
+ },
+ "nodes": {
+  "sensor": {
+   "name": "传感器输入",
+   "sub": "雷达 · IMU · 编码器",
+   "icon": "radar",
+   "group": "输入",
+   "intro": "激光雷达看周围形状，惯性传感器感受车身运动，编码器告诉系统雷达正朝哪边。",
+   "inputs": "仿真雷达、惯性数据、机构反馈",
+   "outputs": "带采样时间的点云与运动观测",
+   "methods": [
+    "ROS 2",
+    "时间同步"
+   ],
+   "steps": [
+    "接收 /velodyne_points 和 /livox/imu。",
+    "用关节角和机构状态还原扫描时的姿态。",
+    "等数据能对齐后，再交给定位和感知。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "/velodyne_points",
+     122
+    ],
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "/joint_states",
+     120
+    ],
+    [
+     "src/sentry_navigation/src/cloud_input.cpp",
+     "decodeCloud",
+     27
+    ]
+   ],
+   "more": "sensing",
+   "params": []
+  },
+  "world": {
+   "name": "场地地图",
+   "sub": "地形 · 净空 · 通道",
+   "icon": "map",
+   "group": "输入",
+   "intro": "一张地图有两种用途。三维表面帮机器人认位置，地面格子帮它判断哪里能走。",
+   "inputs": "图纸或训练后保存的地图",
+   "outputs": "可匹配的表面、地形与通道信息",
+   "methods": [
+    "栅格地图",
+    "距离变换"
+   ],
+   "steps": [
+    "读出地面高度、坡度和头顶剩余空间。",
+    "算出离障碍物有多远，测量通道形状。",
+    "定位、感知和规划共用场地信息。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/world.cpp",
+     "World::World",
+     29
+    ],
+    [
+     "src/sentry_navigation/src/world.cpp",
+     "World::distances",
+     20
+    ],
+    [
+     "src/sentry_navigation/src/world.cpp",
+     "World::measurePassages",
+     62
+    ]
+   ],
+   "more": "survey",
+   "params": []
+  },
+  "pose": {
+   "name": "融合定位",
+   "sub": "点云匹配 · 惯性预测",
+   "icon": "locate",
+   "group": "感知",
+   "intro": "先在地图上找出最像当前视野的位置。行驶中用惯性数据预测运动，再靠墙面和地面校正偏差。",
+   "inputs": "点云、IMU、关节角、场地地图",
+   "outputs": "车身位置、朝向、速度与可信状态",
+   "methods": [
+    "三维相关搜索",
+    "点到面 ICP"
+   ],
+   "steps": [
+    "静止时用重力找平，按己方半场缩小搜索范围。",
+    "把扫描和地图表面对齐，排除易混淆的位置。",
+    "连续多帧确认后才允许导航，行驶中持续纠偏。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/localizer.cpp",
+     "Localizer::acquireMounted",
+     469
+    ],
+    [
+     "src/sentry_navigation/src/localizer.cpp",
+     "Localizer::align",
+     44
+    ],
+    [
+     "src/sentry_navigation/src/estimator.cpp",
+     "Estimator::predict",
+     411
+    ]
+   ],
+   "more": "sensing",
+   "params": []
+  },
+  "scene": {
+   "name": "环境感知",
+   "sub": "障碍跟踪 · 洞口测量",
+   "icon": "scan",
+   "group": "感知",
+   "intro": "扣掉地图里已有的墙和地面，观察剩下的点如何移动。同时测量洞口，判断车身还有多少余量。",
+   "inputs": "校正后的点云、车位、静态地图",
+   "outputs": "障碍轮廓、运动轨迹与洞口尺寸",
+   "methods": [
+    "连通域聚类",
+    "匈牙利匹配"
+   ],
+   "steps": [
+    "把相邻的前景点归为一组。",
+    "跨帧关联同一障碍，估计外形和速度。",
+    "把轨迹交给选路和制动检查。这里只判断几何风险，不识别车队。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/perception.cpp",
+     "Perception::observe",
+     440
+    ],
+    [
+     "src/sentry_navigation/src/perception.cpp",
+     "Tracker::match",
+     1524
+    ],
+    [
+     "src/sentry_navigation/src/perception.cpp",
+     "Perception::measure",
+     344
+    ]
+   ],
+   "more": "sensing",
+   "params": []
+  },
+  "goal": {
+   "name": "导航目标",
+   "sub": "目标位置 · 朝向",
+   "icon": "flag",
+   "group": "输入",
+   "intro": "上层或 RViz 指定要去的地方和到达时的朝向。导航负责把车开到那里。",
+   "inputs": "地图坐标系中的目标位姿",
+   "outputs": "通过检查的导航任务",
+   "methods": [
+    "ROS 2 Action",
+    "NavigateToPose"
+   ],
+   "steps": [
+    "通过 /navigate_to_pose 接收请求。",
+    "检查坐标系、定位可信度和目标条件。",
+    "使用 Nav2 的动作接口，选路和控制由本仓库实现。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "/navigate_to_pose",
+     9
+    ],
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "nav2_msgs::action::NavigateToPose",
+     27
+    ]
+   ],
+   "more": "planning",
+   "params": []
+  },
+  "plan": {
+   "name": "路径规划",
+   "sub": "A* 搜索 · 路径平滑",
+   "icon": "route",
+   "group": "规划",
+   "intro": "从当前位置到目标点，找出一条车能通过、预计用时较短的路线。遇到坡道或低洞，也会把减速和折叠耗时算进去。",
+   "inputs": "车身位姿、场地地图、障碍轨迹、目标点",
+   "outputs": "带速度上限和通行动作的路径",
+   "methods": [
+    "八邻域 A*",
+    "路径平滑",
+    "速度规划"
+   ],
+   "steps": [
+    "把场地划成小格，排除车身放不下的区域。",
+    "向周围八个方向搜索，把可穿越的低洞作为专用通路。",
+    "能直走就减少拐弯，再按坡度、弯道和制动距离设置限速。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "Planner::search",
+     1935
+    ],
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "Planner::smooth",
+     1531
+    ],
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "Planner::obstacles",
+     796
+    ]
+   ],
+   "more": "planning",
+   "params": [
+    "max_speed"
+   ]
+  },
+  "control": {
+   "name": "运动控制",
+   "sub": "路径跟踪 · 速度调节",
+   "icon": "steer",
+   "group": "控制",
+   "intro": "控制器沿路线向前看一小段，根据偏离程度和实际车速，决定下一刻往哪里走、走多快。",
+   "inputs": "规划路径、当前位姿和速度",
+   "outputs": "待复核的平移速度与旋转速度",
+   "methods": [
+    "前视跟踪",
+    "速度反馈",
+    "状态机"
+   ],
+   "steps": [
+    "按车速选取前方参考点，修正横向偏差。",
+    "靠近弯道和终点时减速，遇到低洞时切换通行阶段。",
+    "在仿真时钟下周期更新，输出前还要检查风险。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "Navigator::follow",
+     305
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "Navigator::regulate",
+     200
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "Navigator::update",
+     1481
+    ]
+   ],
+   "more": "passage",
+   "params": [
+    "period"
+   ]
+  },
+  "risk": {
+   "name": "安全复核",
+   "sub": "碰撞预测 · 制动检查",
+   "icon": "shield",
+   "group": "安全",
+   "intro": "在发出速度前，先推演照这样走再刹车，车身会不会碰到墙或正在靠近的旁车。",
+   "inputs": "候选速度、车身轮廓、障碍轨迹",
+   "outputs": "通过检查的速度、制动或等待",
+   "methods": [
+    "轨迹预测",
+    "车身扫掠",
+    "失效保护"
+   ],
+   "steps": [
+    "检查定位、机构和环境观测是否仍然有效。",
+    "预测车身响应、制动路径和其他车辆的位置。",
+    "有风险时复核更慢的速度，必要时停车、让行或重新规划。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "Navigator::risk",
+     1316
+    ],
+    [
+     "src/sentry_navigation/include/sentry/navigator.hpp",
+     "class SceneGuard",
+     29
+    ],
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "navigator_.hold()",
+     236
+    ]
+   ],
+   "more": "planning",
+   "params": []
+  },
+  "drive": {
+   "name": "底盘执行",
+   "sub": "速度指令 · 状态反馈",
+   "icon": "robot",
+   "group": "控制",
+   "intro": "把地图上的运动方向换算成底盘能执行的速度。下一轮传感器读数会告诉系统，车实际走到了哪。",
+   "inputs": "安全复核后的运动指令",
+   "outputs": "/cmd_vel、里程计与导航状态",
+   "methods": [
+    "坐标变换",
+    "闭环反馈"
+   ],
+   "steps": [
+    "根据底盘朝向和短期旋转预测换算速度。",
+    "发布底盘速度，另行请求机构动作。",
+    "回读传感器并更新位置。靠近终点后还需确认停稳。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "void tick()",
+     686
+    ],
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "/cmd_vel",
+     134
+    ],
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "/sentry/status",
+     158
+    ]
+   ],
+   "more": "planning",
+   "params": []
+  },
+  "clean": {
+   "name": "点云校正",
+   "sub": "自身过滤 · 去畸变",
+   "icon": "filter",
+   "group": "感知",
+   "intro": "扫描一圈期间，车身和雷达都可能在动。系统把不同时间看到的点还原到同一时刻。",
+   "inputs": "带时间的点云、IMU、关节角",
+   "outputs": "统一到帧末的有效点云",
+   "methods": [
+    "IMU 反向积分",
+    "插值"
+   ],
+   "steps": [
+    "按机构当时的姿势去掉扫到车身的点。",
+    "逐点扫描用惯性数据补偿运动，整帧快照跳过这步。",
+    "缺少必要时间区间时丢弃逐点帧，避免把扭曲的墙当真。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/estimator.cpp",
+     "Estimator::removeBody",
+     364
+    ],
+    [
+     "src/sentry_navigation/src/estimator.cpp",
+     "Estimator::compensate",
+     392
+    ],
+    [
+     "src/sentry_navigation/src/deskew.cpp",
+     "bool deskew(",
+     47
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "search": {
+   "name": "初始定位",
+   "sub": "多位置 · 多朝向",
+   "icon": "compass",
+   "group": "感知",
+   "intro": "一开始并不知道车在哪。系统把当前扫描放在地图的许多位置和角度上试，保留几处最像的候选。",
+   "inputs": "静止扫描、重力方向、半场先验",
+   "outputs": "多个可能的位置和朝向",
+   "methods": [
+    "体素相关搜索",
+    "候选筛选"
+   ],
+   "steps": [
+    "静止估计竖直方向，不读取仿真出生坐标。",
+    "用三维小格统计点云与地图的重合程度。",
+    "分开保留相似候选。可选 CUDA 只加速全局评分。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/localizer.cpp",
+     "Localizer::acquireMounted",
+     469
+    ],
+    [
+     "src/sentry_navigation/src/correlation.cpp",
+     "Correlation::run",
+     100
+    ],
+    [
+     "src/sentry_navigation/CMakeLists.txt",
+     "ENABLE_CUDA_SEARCH",
+     23
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "refine": {
+   "name": "配准与跟踪",
+   "sub": "点到面 ICP",
+   "icon": "locate",
+   "group": "感知",
+   "intro": "把一帧扫描和地图叠起来，反复微调位置与角度，让点尽量落在对应的墙面或地面上。",
+   "inputs": "候选位姿或惯性预测、扫描点云",
+   "outputs": "校正后的位姿与配准质量",
+   "methods": [
+    "鲁棒 ICP",
+    "惯性积分"
+   ],
+   "steps": [
+    "为采样点找附近表面，算出点到面的距离。",
+    "减小异常点的影响，反复修正位姿。",
+    "行驶中从上一帧预测新位置，持续用新扫描校正。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/localizer.cpp",
+     "Localizer::align",
+     44
+    ],
+    [
+     "src/sentry_navigation/src/estimator.cpp",
+     "Estimator::integrate",
+     338
+    ],
+    [
+     "src/sentry_navigation/src/estimator.cpp",
+     "Estimator::correct(",
+     1440
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "trust": {
+   "name": "可信度判断",
+   "sub": "连续确认 · 数据时效",
+   "icon": "shield",
+   "group": "安全",
+   "intro": "单帧看起来很像，还可能认错对称的场地。系统还会检查最近几帧和传感器的时间。",
+   "inputs": "配准结果、传感器时间",
+   "outputs": "允许控制，或停驶并等待恢复",
+   "methods": [
+    "连续验证",
+    "超时保护"
+   ],
+   "steps": [
+    "检查位置是否有歧义，跟踪是否连续通过。",
+    "检查 IMU、关节和点云是否新鲜。",
+    "定位失信时抑制行驶，新观测通过验证后再恢复。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/estimator.cpp",
+     "Estimator::trusted",
+     75
+    ],
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "pose_ready",
+     701
+    ],
+    [
+     "src/sentry_navigation/include/sentry/navigator.hpp",
+     "class SceneGuard",
+     29
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "cluster": {
+   "name": "前景提取",
+   "sub": "静态扣除 · 聚类",
+   "icon": "boxes",
+   "group": "感知",
+   "intro": "在地图上能解释的回波大多来自固定结构。把剩下的点投到小格子里，相邻的一片就是一个候选障碍。",
+   "inputs": "当前扫描、车位与场地表面",
+   "outputs": "分组后的前景轮廓",
+   "methods": [
+    "栅格膨胀",
+    "连通域分析"
+   ],
+   "steps": [
+    "对照地形和已知表面过滤背景。",
+    "用 OpenCV 连接靠得很近的小格。",
+    "保留候选区域，交给后续跨帧跟踪。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/perception.cpp",
+     "cv::dilate",
+     40
+    ],
+    [
+     "src/sentry_navigation/src/perception.cpp",
+     "cv::connectedComponents",
+     41
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "track": {
+   "name": "动态跟踪",
+   "sub": "跨帧匹配 · 速度估计",
+   "icon": "radar",
+   "group": "感知",
+   "intro": "旁车被挡住一半时，露出的边角会突然移动。跟踪器会参考先前的外形，避免把它误判为整车突然加速。",
+   "inputs": "前景候选与历史轨迹",
+   "outputs": "位置、速度、轮廓和遮挡记录",
+   "methods": [
+    "匈牙利匹配",
+    "轮廓约束"
+   ],
+   "steps": [
+    "比较当前检测与各条历史轨迹，整体分配对应关系。",
+    "按观测更新速度和外形，检查残缺的表面。",
+    "短时保留被遮挡的占用，区分预测和新观测。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/perception.cpp",
+     "Tracker::match",
+     1524
+    ],
+    [
+     "src/sentry_navigation/src/perception.cpp",
+     "Track::correctFragment",
+     1012
+    ],
+    [
+     "src/sentry_navigation/src/perception.cpp",
+     "OccupancyHistory::observe",
+     727
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "opening": {
+   "name": "洞口测量",
+   "sub": "内壁 · 横梁 · 净空",
+   "icon": "gate",
+   "group": "感知",
+   "intro": "把洞口附近的点单独拿出来看。左右内壁告诉车应该往哪边挪，顶部横梁决定需要多低才能过。",
+   "inputs": "附近点云、估计位姿、已知通道",
+   "outputs": "左右余宽、横向偏差与可用高度",
+   "methods": [
+    "几何拟合",
+    "局部测量"
+   ],
+   "steps": [
+    "在预计的入口附近找内壁。",
+    "估计两侧距离、通道中心和横梁高度。",
+    "把最近的测量送给对正和通行检查。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/perception.cpp",
+     "Perception::measure",
+     344
+    ],
+    [
+     "src/sentry_navigation/src/world.cpp",
+     "World::measurePassages",
+     62
+    ]
+   ],
+   "more": "passage",
+   "params": []
+  },
+  "cost": {
+   "name": "通行代价",
+   "sub": "地形代价 · 动态占用",
+   "icon": "layers",
+   "group": "规划",
+   "intro": "直线最短，却可能要翻坡、贴墙或者穿过车流。规划器把这些情况折算成可比较的代价。",
+   "inputs": "地形栅格、车身尺寸、旁车轨迹",
+   "outputs": "不可通行区域和各段代价",
+   "methods": [
+    "障碍膨胀",
+    "预测占用"
+   ],
+   "steps": [
+    "按车身尺寸和净空排除放不下车的格子。",
+    "给旁车可能占据的位置留空间。",
+    "比较坡度、预计用时和机构动作，按需重算。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "Planner::refresh",
+     531
+    ],
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "Planner::obstacles",
+     796
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "grade": {
+   "name": "坡道限速",
+   "sub": "轮迹采样 · 坡脚保护",
+   "icon": "slope",
+   "group": "规划",
+   "intro": "主车利用通道高度变化区分上坡和下坡，驶过坡脚时按前后轮的位置限速。",
+   "inputs": "沿通道的高度、坡度与左右轮迹",
+   "outputs": "按路段变化的速度上限",
+   "methods": [
+    "多线采样",
+    "分段限速"
+   ],
+   "steps": [
+    "沿通道采样高度和两侧轮迹。",
+    "按坡度和坡后可用距离检查长下坡及坡脚。",
+    "拟真评测可启用独立的坡道控制，常规仿真默认关闭。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "const bool long_descent",
+     293
+    ],
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "const double rear=steep_descent",
+     373
+    ],
+    [
+     "evaluation/navigation/run.py",
+     "field_grade_control:=true",
+     952
+    ],
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "field_grade_control",
+     280
+    ]
+   ],
+   "more": null,
+   "params": [
+    "slope_speed"
+   ]
+  },
+  "yield": {
+   "name": "动态避让",
+   "sub": "让行 · 退让 · 重规划",
+   "icon": "split",
+   "group": "安全",
+   "intro": "旁车将要横穿路线时，机器人会检查现在能否刹住、旁边有没有空间，以及等一等是否更合适。",
+   "inputs": "旁车轨迹、当前路线与速度",
+   "outputs": "减速等待、退让路线或重新选路",
+   "methods": [
+    "轨迹外推",
+    "让行点评估"
+   ],
+   "steps": [
+    "预测两车的运动范围是否相交。",
+    "核对最近的通行方向和可能的折返，检查等待点附近的轮迹支撑。",
+    "选择等待、绕行或退让，再检查制动空间。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "Planner::yieldPoint",
+     1761
+    ],
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "Planner::yieldVelocity",
+     1300
+    ],
+    [
+     "src/sentry_navigation/src/crossing_queue.cpp",
+     "CrossingQueue::parallelWait",
+     111
+    ],
+    [
+     "src/sentry_navigation/src/crossing_queue.cpp",
+     "RecentLane::entering",
+     280
+    ],
+    [
+     "src/sentry_navigation/src/crossing_queue.cpp",
+     "ReversalHistory::observe",
+     850
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "TrafficView::outwardBrake",
+     1073
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "arrive": {
+   "name": "到点停稳",
+   "sub": "位置 · 朝向 · 低速",
+   "icon": "flag",
+   "group": "控制",
+   "intro": "接近目标只是第一步。系统还要确认车头方向正确、车身没有继续滑动，才能结束普通选点任务。",
+   "inputs": "请求的目标、估计位置和实际速度",
+   "outputs": "任务结果和停车保持状态",
+   "methods": [
+    "状态机",
+    "连续低速确认"
+   ],
+   "steps": [
+    "接近旁车时，检查近期观测能否确认同一静止车面。",
+    "在终点附近细调位置和朝向，连续核对低速和交接视野。",
+    "交接期间继续观察。坡面等需要保持车位的场景可保留微调，空闲观察时保持零指令。新任务需重新评估通行条件。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/crossing_queue.cpp",
+     "StoppedEdge::overlap",
+     9
+    ],
+    [
+     "src/sentry_navigation/src/parking_strip.cpp",
+     "HeadOnDwell::ready",
+     184
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "if(phase_==Phase::settle)",
+     1766
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "stopComplete",
+     1603
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "set(Phase::park",
+     1976
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "Navigator::observeIdle",
+     780
+    ],
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "finish(cmd.success",
+     750
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "align": {
+   "name": "洞前对正",
+   "sub": "居中 · 调整朝向",
+   "icon": "locate",
+   "group": "控制",
+   "intro": "进入低洞前先正对通道，在入口处停稳，让左右两边都留出空间。",
+   "inputs": "洞口实测偏差、位姿、车速",
+   "outputs": "对正并停稳的车身",
+   "methods": [
+    "横向误差反馈",
+    "阶段控制"
+   ],
+   "steps": [
+    "按通道方向调整朝向。",
+    "根据墙面测量修正左右偏移。",
+    "满足位置、角度和停车条件后请求折叠。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "if(phase_==Phase::align)",
+     3610
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "set(Phase::fold",
+     3808
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "fold": {
+   "name": "请求折叠",
+   "sub": "停稳 · 机构指令",
+   "icon": "fold",
+   "group": "控制",
+   "intro": "机器人停在入口，向机构发出降低高度的请求，并等待实际动作完成。",
+   "inputs": "已对正的车身、通道要求",
+   "outputs": "机构折叠请求",
+   "methods": [
+    "ROS 2 服务",
+    "状态机"
+   ],
+   "steps": [
+    "保持停车。",
+    "通过 /sim/gimbal/set_upright 请求折叠。",
+    "服务响应后继续核对机构反馈。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "/sim/gimbal/set_upright",
+     133
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "set(Phase::fold",
+     3808
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "lock": {
+   "name": "锁止确认",
+   "sub": "角度 · 机构反馈",
+   "icon": "lock",
+   "group": "安全",
+   "intro": "即使收到了服务响应，机构也可能还在动。只有反馈确认锁止，才进入穿越阶段。",
+   "inputs": "机构状态和编码器读数",
+   "outputs": "允许穿越或继续等待",
+   "methods": [
+    "机构联锁",
+    "反馈确认"
+   ],
+   "steps": [
+    "确认折叠后的实际角度。",
+    "检查机构锁止与车身状态。",
+    "条件满足才前进，异常时维持停车或中止。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "if(phase_==Phase::fold)",
+     3815
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "g.locked()",
+     3818
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "set(Phase::cross",
+     3855
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "cross": {
+   "name": "限速穿越",
+   "sub": "居中修正 · 限速",
+   "icon": "gate",
+   "group": "控制",
+   "intro": "穿过洞口时沿通道中线走，持续检查偏航、侧向余量和机构状态。",
+   "inputs": "锁止反馈、通道路径、最新测量",
+   "outputs": "受限的通行速度和出洞进度",
+   "methods": [
+    "分段速度曲线",
+    "偏差反馈"
+   ],
+   "steps": [
+    "按地形和通道长度选择限速。",
+    "边走边修正偏差，并复核制动空间。",
+    "只有实测满足条件的长平洞，中段才允许采用更高上限。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "set(Phase::cross",
+     3855
+    ],
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "const bool cruise=",
+     289
+    ]
+   ],
+   "more": null,
+   "params": [
+    "gate_speed",
+    "level_gate_speed"
+   ]
+  },
+  "interlock": {
+   "name": "保护停车",
+   "sub": "异常等待 · 中止",
+   "icon": "shield",
+   "group": "安全",
+   "intro": "锁止、姿态或余量不满足要求时，先抑制运动。不能把保护停车当成过洞成功。",
+   "inputs": "不满足的通行条件",
+   "outputs": "等待复核、重新调整或中止",
+   "methods": [
+    "联锁检查",
+    "超时处理"
+   ],
+   "steps": [
+    "检查车身是否仍能在允许范围内通过。",
+    "出现风险时停止前进，等待观测或受控调整。",
+    "无法恢复时返回失败，超时原因独立记录。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "PASSAGE_INTERLOCK",
+     3890
+    ],
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "navigator_.hold()",
+     236
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "raise": {
+   "name": "出洞抬升",
+   "sub": "全车离洞 · 重新规划",
+   "icon": "lift",
+   "group": "控制",
+   "intro": "车头通过横梁时，车尾可能还在洞里。等整车离开受限区域后，才允许机构抬起来。",
+   "inputs": "离洞距离、上方净空和机构状态",
+   "outputs": "竖立确认及后续行驶计划",
+   "methods": [
+    "净空复核",
+    "状态机"
+   ],
+   "steps": [
+    "检查车身是否完全退出通道。",
+    "停稳后请求竖立，等待反馈。",
+    "重新规划。若出口视野不足，先确认底盘的旋转空间，再决定是否让雷达独立扫描。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "set(Phase::raise",
+     4013
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "if(phase_==Phase::raise)",
+     109
+    ],
+    [
+     "src/sentry_navigation/src/navigator.cpp",
+     "Navigator::wantSweep",
+     144
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "frames": {
+   "name": "筛选关键帧",
+   "sub": "可信观测 · 动态过滤",
+   "icon": "scan",
+   "group": "感知",
+   "intro": "开启训练采集后，只把位置可信、能提供新信息的扫描存下来。这样经过的车辆就不容易变成地图上的墙。",
+   "inputs": "可信位姿、有效扫描、动态轨迹",
+   "outputs": "用于训练的关键帧",
+   "methods": [
+    "关键帧筛选",
+    "动态掩膜"
+   ],
+   "steps": [
+    "检查采集模式和定位质量。",
+    "掩去疑似运动物体的回波。",
+    "在线更新与离线保存各自使用合格观测。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "survey_.active()",
+     100
+    ],
+    [
+     "src/sentry_navigation/src/survey.cpp",
+     "Survey::observe",
+     25
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "online": {
+   "name": "在线修正",
+   "sub": "多帧投票 · 射线验证",
+   "icon": "layers",
+   "group": "规划",
+   "intro": "行驶中发现图纸和实际不同，先从多个角度重复观察，再谨慎修正可以确认的平地区域。",
+   "inputs": "不同时间、方向的扫描证据",
+   "outputs": "可提交的地图变化",
+   "methods": [
+    "射线穿透检查",
+    "多帧累积"
+   ],
+   "steps": [
+    "分开记录地面、障碍和穿透射线。",
+    "只对证据足够的区域更新。",
+    "坡道、洞口和矮墙不参与在线清除。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/online_map.cpp",
+     "OnlineMap::observe",
+     45
+    ],
+    [
+     "src/sentry_navigation/src/online_map.cpp",
+     "OnlineMap::apply",
+     99
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "refresh": {
+   "name": "刷新通行区",
+   "sub": "更新代价 · 避开通行期",
+   "icon": "route",
+   "group": "规划",
+   "intro": "地图变了，原本可走的路也可能变。规划器会在适合的阶段重新计算可走区域。",
+   "inputs": "在线修正后的地形",
+   "outputs": "本场更新的通行代价",
+   "methods": [
+    "安全时机检查",
+    "代价更新"
+   ],
+   "steps": [
+    "检查当前是否正在对洞或穿越。",
+    "必要时延迟提交地图更新。",
+    "刷新通行代价，供后续规划使用。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "navigator_.refreshMap",
+     395
+    ],
+    [
+     "src/sentry_navigation/src/planner.cpp",
+     "Planner::refresh",
+     531
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "save": {
+   "name": "封存观测",
+   "sub": "结束采集 · 写入文件",
+   "icon": "save",
+   "group": "输入",
+   "intro": "训练结束时，把雷达看见的内容和当时估计的车位一起保存，供离线重新核对。",
+   "inputs": "筛选出的扫描和位姿",
+   "outputs": "observations.bin",
+   "methods": [
+    "ROS 2 服务",
+    "原子保存"
+   ],
+   "steps": [
+    "请求 /sentry/save_map。",
+    "完成关键帧写入并关闭文件。",
+    "成功后再改成正式文件名，避免读到半份数据。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/node.cpp",
+     "/sentry/save_map",
+     160
+    ],
+    [
+     "src/sentry_navigation/src/survey.cpp",
+     "Survey::finish",
+     60
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "register": {
+   "name": "离线配准",
+   "sub": "多帧校正 · 图纸约束",
+   "icon": "locate",
+   "group": "感知",
+   "intro": "把不同时间看到的同一面墙对齐，减少车位估计的微小偏差在地图上形成的重影。",
+   "inputs": "已保存的观测与粗图",
+   "outputs": "修正后的观测位置",
+   "methods": [
+    "交叉拟合",
+    "位姿优化"
+   ],
+   "steps": [
+    "把多帧扫描分组。",
+    "用另一组的表面帮助修正位姿。",
+    "保留图纸的弱约束，减少整体偏移。"
+   ],
+   "refs": [
+    [
+     "tools/registration.py",
+     "def refine(",
+     155
+    ],
+    [
+     "tools/adapt.py",
+     "def fuse(",
+     527
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "fuse": {
+   "name": "多视角融合",
+   "sub": "实测补全 · 保留先验",
+   "icon": "layers",
+   "group": "规划",
+   "intro": "有充分观测的地方采用实测证据，没看清的区域保留先验。不会把没扫到的地方一律当作空地。",
+   "inputs": "对齐后的观测与图纸",
+   "outputs": "更新的地形、定位表面和证据",
+   "methods": [
+    "分帧投票",
+    "多视角验证"
+   ],
+   "steps": [
+    "每帧对同一个格子限制重复计票。",
+    "检查障碍是否反复出现或被射线穿过。",
+    "修正地形、通道和可信的障碍边界。"
+   ],
+   "refs": [
+    [
+     "tools/adapt.py",
+     "def fuse(",
+     527
+    ],
+    [
+     "tools/adapt.py",
+     "exterior_views",
+     456
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "reuse": {
+   "name": "下场复用",
+   "sub": "地形与定位索引",
+   "icon": "map",
+   "group": "输入",
+   "intro": "新地图可以在之后的导航中作为参考。要评估精度，还需要用独立场次验证。",
+   "inputs": "离线融合产物",
+   "outputs": "下次启动时加载的场地地图",
+   "methods": [
+    "地图加载",
+    "空间索引"
+   ],
+   "steps": [
+    "读取地面和净空数据。",
+    "建立用于定位的表面查询。",
+    "将可通行区域交给规划器。"
+   ],
+   "refs": [
+    [
+     "src/sentry_navigation/src/world.cpp",
+     "World::World",
+     29
+    ],
+    [
+     "src/sentry_navigation/src/world.cpp",
+     "World::measurePassages",
+     62
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "mid": {
+   "name": "实车传感器",
+   "sub": "Livox MID360 · IMU",
+   "icon": "radar",
+   "group": "实车",
+   "intro": "实车前端从雷达驱动接收点云和惯性测量，使用车上的传感器安装参数。",
+   "inputs": "MID360 原始数据",
+   "outputs": "/livox/lidar 与 /livox/imu",
+   "methods": [
+    "Livox ROS Driver 2",
+    "ROS 2"
+   ],
+   "steps": [
+    "驱动读取雷达回波。",
+    "保留惯性测量和时间信息。",
+    "按前端配置交给 Point-LIO。"
+   ],
+   "refs": [
+    [
+     "hardware/src/sentry_real/launch/real.launch.py",
+     "point_lio",
+     70
+    ],
+    [
+     "hardware/src/point_lio/src/laserMapping.cpp",
+     "publishAccumulatedFullCloudWorld",
+     422
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "lio": {
+   "name": "激光惯性里程计",
+   "sub": "Point-LIO",
+   "icon": "locate",
+   "group": "实车",
+   "intro": "实车用雷达和惯性传感器一起估计相对运动。它先知道自己走了多远，再由后端判断在场地的哪里。",
+   "inputs": "雷达点云与 IMU",
+   "outputs": "/point_lio/backend_frame",
+   "methods": [
+    "Point-LIO",
+    "时间对齐"
+   ],
+   "steps": [
+    "用高频惯性测量估计运动。",
+    "结合雷达回波校正运动，补偿扫描畸变。",
+    "把同一时刻的点云和里程计一起交给建图或导航。"
+   ],
+   "refs": [
+    [
+     "hardware/src/point_lio/src/laserMapping.cpp",
+     "publishAccumulatedFullCloudWorld",
+     422
+    ],
+    [
+     "hardware/tools/slam/slam_legacy.py",
+     "backend_frame",
+     25
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "slam": {
+   "name": "手控建图",
+   "sub": "SLAM · 可选回环",
+   "icon": "layers",
+   "group": "实车",
+   "intro": "需要新地图时，人工控制车辆采集。再次回到同一处可以校正累积偏差，有现成地图时可直接加载。",
+   "inputs": "手动采集的同步帧",
+   "outputs": "用于融合的位姿与点云",
+   "methods": [
+    "双向 ICP",
+    "四自由度位姿图"
+   ],
+   "steps": [
+    "记录沿途点云和运动。",
+    "回访测站时双向核对表面，验证回环。",
+    "可优化平移和航向，也可无回环保存。建图过程不发送车速。"
+   ],
+   "refs": [
+    [
+     "hardware/tools/slam/slam_legacy.py",
+     "class Capture",
+     67
+    ],
+    [
+     "hardware/tools/slam/slam_loop.py",
+     "def _measure(",
+     151
+    ],
+    [
+     "hardware/tools/slam/slam_loop.py",
+     "def _solve(",
+     182
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "realmap": {
+   "name": "实车地图",
+   "sub": "体素融合 · 地形导出",
+   "icon": "map",
+   "group": "实车",
+   "intro": "把多帧反复扫到的结构保存成地图，同时留下用于定位的索引和用于选路的地形。",
+   "inputs": "校正后的实车扫描或已存地图",
+   "outputs": "实车定位与通行地图",
+   "methods": [
+    "体素投票",
+    "表面索引"
+   ],
+   "steps": [
+    "按小立方格合并多次扫描。",
+    "用多帧支持减少临时噪声。",
+    "导出地形与索引，供导航加载。"
+   ],
+   "refs": [
+    [
+     "hardware/tools/slam/slam_finalize.py",
+     "def fuse(",
+     27
+    ],
+    [
+     "hardware/tools/slam/slam_real_export.py",
+     "def export(",
+     83
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "locate": {
+   "name": "实车重定位",
+   "sub": "全场搜索 · 逐帧修正",
+   "icon": "compass",
+   "group": "实车",
+   "intro": "把里程计给出的局部运动，和保存好的场地地图对齐。这样才知道 RViz 上选的点在车的哪个方向。",
+   "inputs": "同步帧、实车地图",
+   "outputs": "地图坐标下的车位与朝向",
+   "methods": [
+    "全局搜索",
+    "点到面配准"
+   ],
+   "steps": [
+    "在场地地图上找候选位置。",
+    "复核匹配结果，持续修正位姿。",
+    "Python 通过 pybind11 调用共享的 C++ 搜索与配准。"
+   ],
+   "refs": [
+    [
+     "hardware/src/sentry_real/real_nav/localization.py",
+     "def _search(",
+     79
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/localization.py",
+     "def observe(",
+     131
+    ],
+    [
+     "hardware/src/sentry_real/core/bindings.cpp",
+     "acquireMounted",
+     97
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "select": {
+   "name": "锁向选点",
+   "sub": "RViz · 人工确认",
+   "icon": "flag",
+   "group": "实车",
+   "intro": "操作员确认朝向并选择目标。默认是预览模式，只显示路径，不能从这个图谱发车。",
+   "inputs": "可信车位与人工选点",
+   "outputs": "固定朝向的导航请求",
+   "methods": [
+    "RViz 2",
+    "目标授权"
+   ],
+   "steps": [
+    "人工对齐并锁定朝向。",
+    "选择目标并预览可行路径。",
+    "只有启用驱动并发出有效目标，后续速度才有机会通过授权。"
+   ],
+   "refs": [
+    [
+     "hardware/src/sentry_real/launch/real.launch.py",
+     "if drive:",
+     71
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/station.py",
+     "def navigate(",
+     281
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "fixed": {
+   "name": "固定朝向规划",
+   "sub": "直立通行 · 平移",
+   "icon": "route",
+   "group": "实车",
+   "intro": "实车复用部分 C++ 规划逻辑，检查保持当前朝向能否平移到达。仿真中的自动折叠过洞和自转不在这条链上。",
+   "inputs": "实车地图、锁定朝向和目标",
+   "outputs": "检查过直立净空的路径",
+   "methods": [
+    "固定朝向检查",
+    "pybind11"
+   ],
+   "steps": [
+    "检查直立车身需要的高度。",
+    "按指定方向逐段验证空间。",
+    "将可行路径交给实车跟踪器。"
+   ],
+   "refs": [
+    [
+     "hardware/src/sentry_real/core/bindings.cpp",
+     "py::dict route",
+     129
+    ],
+    [
+     "hardware/src/sentry_real/core/bindings.cpp",
+     "planner.fixedHeading",
+     167
+    ],
+    [
+     "hardware/src/sentry_real/CMakeLists.txt",
+     "pybind11_add_module",
+     38
+    ]
+   ],
+   "more": null,
+   "params": [
+    "required_headroom"
+   ]
+  },
+  "near": {
+   "name": "近障与跟踪",
+   "sub": "视野 · 制动距离",
+   "icon": "scan",
+   "group": "实车",
+   "intro": "沿路线移动时，反复检查低处能否看清、近处有没有障碍，并按能停住的距离限制速度。",
+   "inputs": "同步扫描、路线、当前速度",
+   "outputs": "实车速度请求 /sentry_real/intent",
+   "methods": [
+    "视野覆盖",
+    "制动距离",
+    "车面运动",
+    "停车位复查"
+   ],
+   "steps": [
+    "核对车身附近的低处视野，保留盲区中的障碍。",
+    "比较连续扫描中同一车面的位置，靠近时增大避让范围。",
+    "检查制动终点、停车和交接期间的车流。有冲突时保持零指令，重新确认停稳。"
+   ],
+   "refs": [
+    [
+     "hardware/src/sentry_real/real_nav/motion.py",
+     "class NearView",
+     14
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/motion.py",
+     "def observe_face(",
+     86
+    ],
+    [
+     "src/sentry_navigation/src/face_motion.cpp",
+     "FaceMotion::advance",
+     94
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/motion.py",
+     "def stop_conflict(",
+     230
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/motion.py",
+     "def follow(",
+     357
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/protocol.py",
+     "INTENT =",
+     13
+    ]
+   ],
+   "more": null,
+   "params": []
+  },
+  "lease": {
+   "name": "授权与输出",
+   "sub": "心跳 · 时效 · 限速",
+   "icon": "shield",
+   "group": "实车",
+   "intro": "实车有独立的速度发布器。它直接检查原始 IMU，并核对目标授权、面板心跳、速度请求和扫描时间。",
+   "inputs": "原始 IMU、操作授权、心跳、速度请求",
+   "outputs": "驱动模式下的 /cmd_vel",
+   "methods": [
+    "授权时效",
+    "看门狗"
+   ],
+   "steps": [
+    "核对本次操作的授权和独立 IMU 时效。",
+    "按采样时间与接收时间检查超时，失效后停车并撤销旧目标。",
+    "按 gimbal_yaw 坐标系输出平移，所有角速度为零。"
+   ],
+   "refs": [
+    [
+     "hardware/src/sentry_real/real_nav/guard.py",
+     "class ImuWatch",
+     18
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/guard.py",
+     "class Lease",
+     49
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/guard.py",
+     "def output(",
+     129
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/guard.py",
+     "def inertial(",
+     184
+    ],
+    [
+     "hardware/src/sentry_real/real_nav/guard.py",
+     "def tick(",
+     189
+    ]
+   ],
+   "more": null,
+   "params": [
+    "real_speed",
+    "yaw_limit_deg",
+    "frame_timeout"
+   ]
+  }
+ },
+ "views": {
+  "overview": {
+   "title": "导航总览",
+   "icon": "network",
+   "description": "仿真主车怎样感知环境、选路、避障和停车？",
+   "rows": [
+    [
+     "sensor",
+     "pose",
+     "world"
+    ],
+    [
+     "scene",
+     "plan",
+     "goal"
+    ],
+    [
+     "drive",
+     "risk",
+     "control"
+    ]
+   ],
+   "links": [
+    "sensor>pose",
+    "world>pose",
+    "sensor>scene",
+    "pose>scene",
+    "pose>plan",
+    "world>plan",
+    "scene>plan",
+    "goal>plan",
+    "scene>risk",
+    "plan>control",
+    "control>risk",
+    "risk>drive",
+    "drive~sensor"
+   ],
+   "order": [
+    "sensor",
+    "world",
+    "pose",
+    "scene",
+    "goal",
+    "plan",
+    "control",
+    "risk",
+    "drive"
+   ],
+   "start": "plan",
+   "labels": {
+    "sensor>scene": "点云",
+    "pose>scene": "观测位置",
+    "pose>plan": "车身位姿",
+    "world>plan": "地形与净空",
+    "scene>risk": "障碍轨迹",
+    "plan>control": "路径与限速"
+   }
+  },
+  "sensing": {
+   "title": "定位与感知",
+   "icon": "scan",
+   "description": "机器人如何分清自己的位置、固定的墙和移动的车？",
+   "rows": [
+    [
+     "sensor",
+     "clean",
+     "search"
+    ],
+    [
+     "opening",
+     "refine",
+     "trust"
+    ],
+    [
+     "scene",
+     "track",
+     "cluster"
+    ]
+   ],
+   "links": [
+    "sensor>clean",
+    "clean>search",
+    "search>refine",
+    "refine>cluster",
+    "refine>opening",
+    "opening>scene",
+    "cluster>track",
+    "track>scene",
+    "refine>trust"
+   ],
+   "order": [
+    "sensor",
+    "clean",
+    "search",
+    "refine",
+    "trust",
+    "cluster",
+    "track",
+    "opening",
+    "scene"
+   ],
+   "start": "refine",
+   "labels": {
+    "search>refine": "初始候选",
+    "refine>cluster": "已对齐点云",
+    "opening>scene": "洞口尺寸"
+   }
+  },
+  "planning": {
+   "title": "规划与避障",
+   "icon": "route",
+   "description": "当旁车挡住路线，机器人如何判断该绕行、让行还是停车？",
+   "rows": [
+    [
+     "goal",
+     "cost",
+     "plan"
+    ],
+    [
+     "yield",
+     "control",
+     "grade"
+    ],
+    [
+     "risk",
+     "drive",
+     "arrive"
+    ]
+   ],
+   "links": [
+    "goal>cost",
+    "cost>plan",
+    "plan>grade",
+    "grade>control",
+    "plan>control",
+    "cost>yield",
+    "control?yield",
+    "yield>risk",
+    "control>risk",
+    "risk>drive",
+    "drive>arrive",
+    "risk~yield"
+   ],
+   "order": [
+    "goal",
+    "cost",
+    "plan",
+    "grade",
+    "control",
+    "yield",
+    "risk",
+    "drive",
+    "arrive"
+   ],
+   "start": "yield",
+   "labels": {
+    "cost>yield": "旁车占用",
+    "plan>grade": "通道地形",
+    "plan>control": "行驶路线",
+    "control>risk": "候选速度"
+   }
+  },
+  "passage": {
+   "title": "低洞通行",
+   "icon": "gate",
+   "description": "路线穿过低洞时，机器人怎样确认车身能安全通过？",
+   "rows": [
+    [
+     "opening",
+     "align",
+     "fold"
+    ],
+    [
+     "raise",
+     "cross",
+     "lock"
+    ],
+    [
+     "plan",
+     "risk",
+     "interlock"
+    ]
+   ],
+   "links": [
+    "opening>align",
+    "align>fold",
+    "fold>lock",
+    "lock>cross",
+    "cross>raise",
+    "raise>plan",
+    "lock?interlock",
+    "cross?interlock",
+    "cross>risk"
+   ],
+   "order": [
+    "opening",
+    "align",
+    "fold",
+    "lock",
+    "cross",
+    "interlock",
+    "risk",
+    "raise",
+    "plan"
+   ],
+   "start": "align",
+   "labels": {
+    "lock?interlock": "未锁止",
+    "cross?interlock": "余量不足",
+    "fold>lock": "机构反馈",
+    "raise>plan": "已抬升"
+   }
+  },
+  "survey": {
+   "title": "训练建图",
+   "icon": "layers",
+   "description": "训练时收集的观测如何修正地图，供下一场导航使用？",
+   "rows": [
+    [
+     "world",
+     "pose",
+     "frames"
+    ],
+    [
+     "refresh",
+     "online",
+     "save"
+    ],
+    [
+     "reuse",
+     "fuse",
+     "register"
+    ]
+   ],
+   "links": [
+    "world>pose",
+    "pose>frames",
+    "frames?online",
+    "online>refresh",
+    "frames>save",
+    "save>register",
+    "register>fuse",
+    "fuse>reuse",
+    "reuse~world"
+   ],
+   "order": [
+    "world",
+    "pose",
+    "frames",
+    "online",
+    "refresh",
+    "save",
+    "register",
+    "fuse",
+    "reuse"
+   ],
+   "start": "frames",
+   "labels": {
+    "frames?online": "在线修正",
+    "frames>save": "离线保存",
+    "save>register": "关键帧"
+   }
+  },
+  "hardware": {
+   "title": "实车导航",
+   "icon": "robot",
+   "description": "独立的实车工作区使用 Point-LIO，默认只预览路线。",
+   "rows": [
+    [
+     "mid",
+     "lio",
+     "slam"
+    ],
+    [
+     "lease",
+     "locate",
+     "realmap"
+    ],
+    [
+     "near",
+     "fixed",
+     "select"
+    ]
+   ],
+   "links": [
+    "mid>lio",
+    "lio?slam",
+    "slam>realmap",
+    "realmap>locate",
+    "lio>locate",
+    "locate>select",
+    "select>fixed",
+    "fixed>near",
+    "near?lease",
+    "mid>lease"
+   ],
+   "order": [
+    "mid",
+    "lio",
+    "slam",
+    "realmap",
+    "locate",
+    "select",
+    "fixed",
+    "near",
+    "lease"
+   ],
+   "start": "lio",
+   "labels": {
+    "mid>lease": "原始 IMU",
+    "lio>locate": "同步帧",
+    "slam>realmap": "导出地图",
+    "select>fixed": "目标点"
+   }
+  }
+ },
+ "stack": {
+  "仿真与通信": [
+   [
+    "ROS 2 Jazzy",
+    "传递点云、位姿和底盘速度。导航核心模块在同一个 sentry_node 进程内协作。",
+    "sensor"
+   ],
+   [
+    "Gazebo Harmonic",
+    "提供场地、车辆物理和模拟传感器。真值仅供独立评分，主车靠传感器定位。",
+    "world"
+   ],
+   [
+    "Nav2 消息接口",
+    "沿用 NavigateToPose 动作协议。路径搜索和控制由仓库内的 C++ 模块完成。",
+    "goal"
+   ],
+   [
+    "RViz 2",
+    "显示地图、车位和路径，供操作员选目标。",
+    "select"
+   ]
+  ],
+  "导航与几何计算": [
+   [
+    "C++20 · Eigen",
+    "计算姿态、旋转、平移和速度，运行导航与控制。",
+    "control"
+   ],
+   [
+    "OpenCV",
+    "计算到障碍的距离，在栅格中找出相连的前景。",
+    "cluster"
+   ],
+   [
+    "nanoflann",
+    "使用空间索引，为几何计算快速查找邻近点。",
+    "refine"
+   ],
+   [
+    "OpenMP · CUDA",
+    "可选并行加速。CUDA 用于全局定位候选评分，精配准与控制仍由 CPU 处理。",
+    "search"
+   ]
+  ],
+  "训练与实车": [
+   [
+    "Python · NumPy",
+    "离线整理观测，修正地图与统计栅格证据。",
+    "fuse"
+   ],
+   [
+    "Livox MID360 · Point-LIO",
+    "实车获取激光与惯性观测，估计相对运动。",
+    "lio"
+   ],
+   [
+    "SciPy",
+    "在手控建图时帮助优化回环后的位姿。",
+    "slam"
+   ],
+   [
+    "rclpy · pybind11",
+    "实车用 Python 组织消息和控制流程，调用共享的 C++ 地图、配准和规划代码。",
+    "fixed"
+   ]
+  ]
+ },
+ "changes": [
+  [
+   "V313",
+   "选用 V313，实车独立检查停车位和 IMU",
+   "本交付对应 844c438。仿真核心与当时相同。实车接收去畸变点云，判断停车位是否仍会有旁车经过。实车速度发布器独立监听 IMU，数据失效会撤销当前目标，迟到的首帧、心跳或速度请求不能补回已过期的授权。",
+   "lease"
+  ],
+  [
+   "实车",
+   "接入车面靠近检查",
+   "同一近障的连续扫描显示车面靠近时，增加制动余量。稀疏点云仍使用原有障碍范围。靠近目标和等待停稳期间复查交叉车流，停车位被占用会重新计时。",
+   "near"
+  ],
+  [
+   "仿真",
+   "核对相邻停车面的连续观测",
+   "在侧边观测范围略有漂移时，V313 使用六次新鲜的密集扫描核实同一平面，仍要求满足覆盖、方向、时间和折返保护条件。冻结标签 V336 仅用于回看其他实验。",
+   "arrive"
+  ]
+ ],
+ "glossary": {
+  "ROS 2": "把传感器、算法和执行器连在一起的软件框架。它负责传递数据，具体怎么开车由导航程序决定。",
+  "ROS 2 Action": "适合耗时任务的通信方式。发出目标后，可以持续接收进度、取消任务并取得结果。",
+  "NavigateToPose": "一条导航任务的标准消息约定，包含希望车辆到达的位置和朝向。",
+  "ROS 2 服务": "请求方发出一次指令，服务方返回处理结果。机构是否真的到位还需要传感器确认。",
+  "RViz 2": "把机器人、地图和路线显示在同一个三维视图中的 ROS 工具。",
+  "Livox ROS Driver 2": "把雷达采集到的回波与惯性测量转换成 ROS 消息的驱动程序。",
+  "Point-LIO": "结合激光点和惯性测量来估计车辆相对运动的算法。它提供连续的运动估计，还需要地图匹配来确定全场位置。",
+  "pybind11": "连接 Python 和 C++ 的工具。实车流程可以直接调用共享的 C++ 规划和定位函数。",
+  "时间同步": "不同传感器的采样时刻并不完全一样。按时间戳把同一时刻的数据配在一起，才知道一个点是从哪里扫到的。",
+  "时间对齐": "不同传感器的采样时刻并不完全一样。按时间戳把同一时刻的数据配在一起，才知道一个点是从哪里扫到的。",
+  "IMU 反向积分": "IMU 是测量转动和加速度的惯性传感器。从扫描结束往回推算运动，就能把先后扫到的点放回同一时刻。",
+  "插值": "两次实测之间没有读数时，用相邻读数估计中间时刻的状态。",
+  "惯性积分": "把很短时间内的转动和加速度累积起来，估算姿态、速度和位置如何变化。时间长了需要用雷达纠偏。",
+  "体素相关搜索": "把空间分成小立方格，尝试多个位置和朝向。扫描点与地图重合得越多，这个位置越值得进一步核对。",
+  "三维相关搜索": "把空间分成小立方格，尝试多个位置和朝向。扫描点与地图重合得越多，这个位置越值得进一步核对。",
+  "候选筛选": "在地图上同时考虑多个可能位置，保留得分高又彼此分开的候选，减少在相似墙面附近认错位置的机会。",
+  "全局搜索": "在地图上同时考虑多个可能位置，保留得分高又彼此分开的候选，减少在相似墙面附近认错位置的机会。",
+  "点到面 ICP": "ICP 会反复找对应关系并微调位置。这里用扫描点到地图表面的垂直距离来衡量两者对得有多准。",
+  "点到面配准": "ICP 会反复找对应关系并微调位置。这里用扫描点到地图表面的垂直距离来衡量两者对得有多准。",
+  "鲁棒 ICP": "反复对齐扫描和地图时，降低明显对不上的点的影响，减少旁车或噪声把位置拉偏的机会。",
+  "双向 ICP": "把两次观测互相作为参照，正反各对齐一次。两个结果互相吻合，才更有理由认为车回到了同一处。",
+  "空间索引": "预先按空间位置组织地图数据。给出一个扫描点，就能较快找到它附近的地图表面。",
+  "表面索引": "预先按空间位置组织地图数据。给出一个扫描点，就能较快找到它附近的地图表面。",
+  "体素投票": "把多帧看到的结果累积到同一小块空间，重复出现的结构比单次回波更可信。体素就是三维的小格。",
+  "分帧投票": "把多帧看到的结果累积到同一小块空间，重复出现的结构比单次回波更可信。体素就是三维的小格。",
+  "多帧累积": "把多帧看到的结果累积到同一小块空间，重复出现的结构比单次回波更可信。体素就是三维的小格。",
+  "栅格地图": "把场地切成一格一格的小方块，每格记下地面高度、坡度和头顶还剩多少空间。",
+  "距离变换": "给每个格子算出到最近障碍物的距离，方便判断车身放不放得下。",
+  "栅格膨胀": "让有点的格子向邻格扩展一点，便于把中间有小缝隙的同一物体连起来。",
+  "障碍膨胀": "给障碍物边缘多留出车身所需的空间，避免只看中心点能过，车角却会刮碰。",
+  "连通域分析": "把平面上彼此相连的格子归为一组，一组可能对应一个障碍物。",
+  "连通域聚类": "把平面上彼此相连的格子归为一组，一组可能对应一个障碍物。",
+  "匈牙利匹配": "同时考虑所有新检测和旧轨迹，寻找整体代价较小的一一配对，减少两辆车擦肩时被认反的情况。",
+  "轮廓约束": "结合之前看清的宽度和形状，限制只露出一角时估算出的车身中心能偏移多远。",
+  "几何拟合": "用附近许多离散的雷达点估计内壁或横梁的位置，减小单个点偏差的影响。",
+  "局部测量": "用附近许多离散的雷达点估计内壁或横梁的位置，减小单个点偏差的影响。",
+  "八邻域 A*": "在格子地图上，每步可向上下左右和四个斜向探索。A* 同时看已走的代价和到终点还需的估计代价，优先检查有希望的路线。",
+  "路径平滑": "检查相隔的两个路径点能否直接连通。空间和通行代价合适时，省去中间多余的拐弯。",
+  "速度规划": "同一条路不同位置允许的速度不同。车要能在到达弯道、坡脚或洞口之前减到合适的速度。",
+  "分段限速": "同一条路不同位置允许的速度不同。车要能在到达弯道、坡脚或洞口之前减到合适的速度。",
+  "分段速度曲线": "同一条路不同位置允许的速度不同。车要能在到达弯道、坡脚或洞口之前减到合适的速度。",
+  "多线采样": "沿车身中线和左右轮迹分别取地形数据，区分整车下坡和只有一侧经过小斜面。",
+  "轨迹外推": "根据当前速度和最近的运动趋势，推测短时间后物体可能在哪。新扫描到来时要重新判断。",
+  "预测占用": "根据当前速度和最近的运动趋势，推测短时间后物体可能在哪。新扫描到来时要重新判断。",
+  "轨迹预测": "根据当前速度和最近的运动趋势，推测短时间后物体可能在哪。新扫描到来时要重新判断。",
+  "让行点评估": "检查等待位置是否放得下车、能否安全到达，以及停在那里会不会挡住对方。",
+  "前视跟踪": "瞄准路径上前方一点，而非只盯着脚下的点，引导车身平稳回到路线。",
+  "横向误差反馈": "比较车身与理想中线的偏差，偏向一侧时给出反方向的修正。",
+  "偏差反馈": "比较车身与理想中线的偏差，偏向一侧时给出反方向的修正。",
+  "速度反馈": "把实际测到的运动与期望对比，用差异调整下一轮指令。",
+  "闭环反馈": "把实际测到的运动与期望对比，用差异调整下一轮指令。",
+  "阶段控制": "把任务分成有明确进出条件的阶段。例如车先停稳再折叠，确认锁止后才能穿洞。",
+  "状态机": "把任务分成有明确进出条件的阶段。例如车先停稳再折叠，确认锁止后才能穿洞。",
+  "车身扫掠": "把车沿预计轨迹移动时会经过的整片空间都算进去，连旋转时车角扫过的地方也要检查。",
+  "失效保护": "监视关键数据和控制更新是否按时到达。超过允许时间就采取停车等保护措施。",
+  "超时保护": "监视关键数据和控制更新是否按时到达。超过允许时间就采取停车等保护措施。",
+  "超时处理": "监视关键数据和控制更新是否按时到达。超过允许时间就采取停车等保护措施。",
+  "看门狗": "监视关键数据和控制更新是否按时到达。超过允许时间就采取停车等保护措施。",
+  "固定朝向检查": "让车头方向保持不变，沿整段路径验证车身有没有足够的通行空间。",
+  "坐标变换": "同一个方向在地图和车上说法不同。按车头角度把地图里的速度换算成底盘的前后和左右速度。",
+  "净空复核": "根据车身轮廓和周围结构，重新确认顶部、两侧及运动方向的可用空间。",
+  "连续低速确认": "要求一段时间内多次观测都满足条件，降低偶然一次读数造成误判的可能。",
+  "连续验证": "要求一段时间内多次观测都满足条件，降低偶然一次读数造成误判的可能。",
+  "联锁检查": "下一步动作要等实际反馈满足条件才放行。比如机构已收到折叠请求，还要确认它锁好了。",
+  "机构联锁": "下一步动作要等实际反馈满足条件才放行。比如机构已收到折叠请求，还要确认它锁好了。",
+  "反馈确认": "下一步动作要等实际反馈满足条件才放行。比如机构已收到折叠请求，还要确认它锁好了。",
+  "关键帧筛选": "在连续画面中挑出位置可信、能补充新视角的几帧，用更少数据记录场地。",
+  "动态掩膜": "把可能属于移动车辆的点从建图观测中排除，避免把它们长期留在地图里。",
+  "射线穿透检查": "若雷达反复看到了障碍后面的物体，就有证据说明光束经过的那条路径可能是空的。",
+  "安全时机检查": "地图改变后需要重算哪里可走、走过去要花多少代价。正在穿洞时推迟切换，以免中途更换依据。",
+  "代价更新": "地图改变后需要重算哪里可走、走过去要花多少代价。正在穿洞时推迟切换，以免中途更换依据。",
+  "原子保存": "先完整写好临时文件，再一次性换成正式文件名，避免读取到一半的数据。",
+  "交叉拟合": "把观测分组，用一组建立的参照来校正另一组，减少一帧数据只和自己比对的偏差。",
+  "位姿优化": "把多个观测位置及其相对关系放在一起调整。实车回环时保留重力方向，调整三个方向的位置和水平朝向。",
+  "四自由度位姿图": "把多个观测位置及其相对关系放在一起调整。实车回环时保留重力方向，调整三个方向的位置和水平朝向。",
+  "多视角验证": "从不同位置、不同方向重复观察同一处，确认某个结构确实存在或可以移除。",
+  "地图加载": "读取已保存的地形和三维表面，让下一次导航能直接使用训练结果。",
+  "目标授权": "只允许仍然有效的本次操作请求驱动车辆。旧目标、撤销的目标或过期心跳不能继续授权。",
+  "授权时效": "只允许仍然有效的本次操作请求驱动车辆。旧目标、撤销的目标或过期心跳不能继续授权。",
+  "视野覆盖": "确认车身将要经过的位置近期确实被传感器看过。没有观察到的区域不能直接当成空地。",
+  "车面运动": "用同一片车身在连续扫描中的距离变化提示靠近，只能增加避让余量。",
+  "停车位复查": "检查制动终点和目标附近是否会有其他车辆穿过。停稳计时期间发现冲突，需从头确认。",
+  "制动距离": "从决定停车到车真正停下仍会走一段路，既要考虑执行延迟，也要考虑减速过程。"
+ },
+ "params": {
+  "max_speed": [
+   "常规速度上限",
+   "2.95 m/s",
+   "config/navigation.yaml"
+  ],
+  "slope_speed": [
+   "开放直坡中段上限",
+   "2.38 m/s",
+   "config/navigation.yaml"
+  ],
+  "gate_speed": [
+   "常规过洞上限",
+   "1.28 m/s",
+   "config/navigation.yaml"
+  ],
+  "level_gate_speed": [
+   "长平洞中段上限",
+   "1.72 m/s",
+   "config/navigation.yaml"
+  ],
+  "frame_timeout": [
+   "扫描和速度请求时限",
+   "0.24 s",
+   "hardware/src/sentry_real/config/vehicle.yaml"
+  ],
+  "real_speed": [
+   "实车配置限速",
+   "0.25 m/s",
+   "hardware/src/sentry_real/config/vehicle.yaml"
+  ],
+  "required_headroom": [
+   "实车所需净高",
+   "0.43 m",
+   "hardware/src/sentry_real/config/vehicle.yaml"
+  ],
+  "yaw_limit_deg": [
+   "朝向偏差上限",
+   "2.0 °",
+   "hardware/src/sentry_real/config/vehicle.yaml"
+  ],
+  "period": [
+   "仿真控制周期",
+   "20 ms",
+   "src/sentry_navigation/src/node.cpp"
+  ]
+ },
+ "files": {
+  "config/navigation.yaml": "f213b7f46577fae8f5fd25070f01de9022ab7efa6a94eb9e7ba914cd5b31ddcf",
+  "evaluation/navigation/demo.py": "071d695ef70c9bb7fe1bd6706a0b9faf440c1e900654859cefb12fa152056bcf",
+  "evaluation/navigation/run.py": "1610db8806cabb1aaa240f82aafba60f2bb26c9735e05e479380432cf8569b5e",
+  "hardware/src/point_lio/CMakeLists.txt": "a7cb49b93d76d7e8cf7249299822db6ccc55a35a95203056155fa2330c093810",
+  "hardware/src/point_lio/include/adaptive_lio.hpp": "bf990cb0e89c8217f899639a7a3fe504eba5147ed1ef8be7aa672fd050cec06e",
+  "hardware/src/point_lio/include/common_lib.h": "ea46dabf24b2029323620c38349c7159c6af198f18337735ac83a7b4ab0a43be",
+  "hardware/src/point_lio/include/instantaneous_scan.hpp": "4713c4abd9d61142719785cd7cc79ac38400eb7afb808c2069704d19a6508e5a",
+  "hardware/src/point_lio/include/ivox/eigen_types.h": "42a9c9ed4a9dab36c3a27e3888b78bb48604c3c5cd0b5f4fc8ca9bbfc8bc544e",
+  "hardware/src/point_lio/include/ivox/hilbert.hpp": "6150d1a886e003b08a588cedf720556bcf0235693c35f497b276a9c0002c20aa",
+  "hardware/src/point_lio/include/ivox/ivox3d.h": "57dff88c97567b6c916fb319dd82eb5c54465b6d1f15bc3426e7ff2be665d750",
+  "hardware/src/point_lio/include/ivox/ivox3d_node.hpp": "355bcb10980926fea81877c64d49398cbf9eb6415611b381a911a4770d2cb4d3",
+  "hardware/src/point_lio/include/joint_startup.hpp": "577c12bc7d4deb59a98a8da7654ed363fd6879baf29977b1cfde4e17a549bee5",
+  "hardware/src/point_lio/include/matplotlibcpp.h": "4d83ec8713ad33b279a4bccc68b4b8e5dff3fb3e06737ac70f41e07df2ee1c50",
+  "hardware/src/point_lio/include/so3_math.h": "bb933af18f23fff3283f3a64956a5b7d84427cc6b091dd74a9a4cab9c794ff2e",
+  "hardware/src/point_lio/include/startup_handover.hpp": "a4eee0d361afecd9b866b9e6bb9db2a2ccf0edc7aec3055d78b365ce69886238",
+  "hardware/src/point_lio/src/Estimator.cpp": "1ef19d6d72cc920b086bd17acc3f2d1fdad8c48e965d905fbb57a2d831dbe397",
+  "hardware/src/point_lio/src/Estimator.h": "d9a92cd5b912727e47d6a90a80879429347a0a13c50b001723ad19eb27b200cb",
+  "hardware/src/point_lio/src/IMU_Processing.cpp": "bb666f1cb23f5d4c4d6e6397db889bacd38f5f1a85a3688c42f5e9c43433dc71",
+  "hardware/src/point_lio/src/IMU_Processing.h": "3423aa11f8d7a83903d9fe6fedfdc6242ffc76729122505fde1d0c7622d0a844",
+  "hardware/src/point_lio/src/joint_startup.cpp": "7875e8e54c38f2b08e8d2c5230be2dc47283763c7c29a01672cbe99cb74df211",
+  "hardware/src/point_lio/src/laserMapping.cpp": "c603669aed71c155f1aebc1a628d98f3e11d7742628ecbcee1dc54be0713ddbb",
+  "hardware/src/point_lio/src/li_initialization.cpp": "8f879f8910375478fd32d83990680cb7a86f18b70052e9dbfbfc2abc412420ff",
+  "hardware/src/point_lio/src/li_initialization.h": "914d8afba802df7b5091545a4b5146075265eee0262dfe2f2882a65715721d8d",
+  "hardware/src/point_lio/src/parameters.cpp": "1c07c94e9ce414dfd813679cf1315e03258bf2748a3dddc1d1d15f1432ad317e",
+  "hardware/src/point_lio/src/parameters.h": "9b200e2b1453116b635af5684da1c73a0e819b3ec52757ce6a4c5c046f99d108",
+  "hardware/src/point_lio/src/preprocess.cpp": "49e622b2c337fe19391053db35d7115c8611170b1f40c5ff39946a2f5aac27b9",
+  "hardware/src/point_lio/src/preprocess.h": "5000378eddbe16c8e20ce11cc37567cb3d0b8cc495b1a41a69be86c9202e114b",
+  "hardware/src/point_lio/src/startup_config.hpp": "296ed0a48894bdc67378c133aed0863f5ca070a4fd746ca1124be3bfd8550cbe",
+  "hardware/src/sentry_real/CMakeLists.txt": "75cabb9043c3a2ca377987aa3fc3db1edb617b75ea77c546e95704fc8268f0d6",
+  "hardware/src/sentry_real/config/frontend.yaml": "081a6b3ab012a999ad6f7a5b5ee01838c5a9afe17e61184100166bda8784e05a",
+  "hardware/src/sentry_real/config/mid360_user_config.json": "2602b10aa094005fc2c40c868f0bee126d5cc3efbef45f62bfa5cdac0e37318e",
+  "hardware/src/sentry_real/config/vehicle.yaml": "ea85865f254f33deb91f43c810b00df98db2e83122124f1f053ef101c361fd77",
+  "hardware/src/sentry_real/core/V313.sha256": "85a9db1ee374f3b88ca6b4fcb1adb10145b9aeb4f5a523bf1c706dea89c36b58",
+  "hardware/src/sentry_real/core/bindings.cpp": "148c3b4cd32106c7b71e371037ac7bf7dd787c93f08912949c7ab7ad87d49ac6",
+  "hardware/src/sentry_real/core/voxels.hpp": "a1b6ec2309e17325e59c04e3e6af900b852d9a5ae8b23b9c764e025396edd49e",
+  "hardware/src/sentry_real/launch/real.launch.py": "8371f5481edb7f36ccd5d0fe5ca5713e0a0f976cc64d1332e603062378199a5c",
+  "hardware/src/sentry_real/package.xml": "e1a71af1fa8d79864da2b03ec84e3c56aa8e3cec032517a12b2f94e54d24946c",
+  "hardware/src/sentry_real/real_nav/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "hardware/src/sentry_real/real_nav/display.py": "30895c33014cb17f7827041099d0ef7925877f2b74afce6cb5db5ab2bb815408",
+  "hardware/src/sentry_real/real_nav/guard.py": "9061489ef6591bdaa238dc9db37c8592666ce3843c7099a6c464956929d24d18",
+  "hardware/src/sentry_real/real_nav/inputs.py": "c34b0c4de7e2e45e976961e66828bb388648702ce0d258277f4efb1643868406",
+  "hardware/src/sentry_real/real_nav/localization.py": "38393ede35122e426db208c497158c23275bf5f960246c05d92a265d6213be72",
+  "hardware/src/sentry_real/real_nav/maps.py": "48d6f78facf021b64908b2be74762dea4a86cd15bc3a531fa7d065d36232e152",
+  "hardware/src/sentry_real/real_nav/model.py": "4bc3f3f281f117bdd2e44f5f887e8a26bf16e0f16d683fe256c2259f6af18d22",
+  "hardware/src/sentry_real/real_nav/motion.py": "f0eb447e42b6ba0c540b25a9dc421eaaf0cd835f820a63702c05c0a8acb4227b",
+  "hardware/src/sentry_real/real_nav/protocol.py": "a83a9867365f82a6490b1df9eefe481f319ee6cd464a2c45c05aabfb9e7821ef",
+  "hardware/src/sentry_real/real_nav/report.py": "e2d6b29b7ec18286ed52b574687395b1b173c66bc18987a211a89ed86aab53ed",
+  "hardware/src/sentry_real/real_nav/settings.py": "1b73e44314617738eab3f3f390cda3d900b63452d35b32e9a59224bc3ac07a5d",
+  "hardware/src/sentry_real/real_nav/station.py": "52dda94346e7db7e4b645662d35ae7a3bf8fd9916b95ebdef617293899fa8cca",
+  "hardware/src/sentry_real/real_nav/volume.py": "650f1705829a56c6d8f8f26098e59944949b02ccf9c68a9428f20e9a7231f3c1",
+  "hardware/src/sentry_real/scripts/real_guard": "56b8747a1c34752f6162d533a03a66af412257c1821693b06631b966a1b4a3bb",
+  "hardware/src/sentry_real/scripts/real_station": "7dec97055d81a37a0ba9cd3eadb42dbba9afcd9a907dd0cdaaae29901bf73a9c",
+  "hardware/tools/slam/check_slam.py": "2b8aa8e99af3fa0c57cdb6cb053e188d07dc1c78fe23ff0fac4260d23d80824e",
+  "hardware/tools/slam/field_test.py": "543a3a75ce701c4e254546ae2508bb9504fb414540cb7a127ca3d2508ddecee6",
+  "hardware/tools/slam/slam_export.py": "f937477ad536e411858fc7a176c216487bdced484efbd966690c02fc20677087",
+  "hardware/tools/slam/slam_field.py": "3811d152e46773650eaa66eaac1eec8fb4f5739fb254f8e298ed63b4a1590685",
+  "hardware/tools/slam/slam_finalize.py": "3cd2c4e9cacb4bd9037f969fdf2883629f0ae144bae3b89adb9a1bd917ccf755",
+  "hardware/tools/slam/slam_frontend.py": "b2e6f5a37166777e8ef14e22303494b5ff4f0e2ffc5b4f5ccaafbad276dea4e1",
+  "hardware/tools/slam/slam_legacy.py": "0e50e40c566178d79df8aac81816d4a741c2b64444d912bbd7313435ae11e368",
+  "hardware/tools/slam/slam_live.py": "05a51f122a80ee574ce888377517975a927a217f5f7f9f788ac5535db2e7f717",
+  "hardware/tools/slam/slam_loop.py": "9a8fb7c88d6998568c417a4c66b3e419efc41bd12f2594ab0e08fdf08f5351bb",
+  "hardware/tools/slam/slam_preview.py": "6b897540a415d77f70dfbc765e9cc81aa2c51b2ccfa065f8f3169fbdc73d849e",
+  "hardware/tools/slam/slam_real_export.py": "7224bfb5f878fcf1f0b681f8a75668207fdc943483d764075294281e9dd3d0fe",
+  "hardware/tools/slam/slam_replay.py": "3c94ffd4cb38adcdd64a5f09667feb7f5c7c3ce391de4c5f22fe7477d464aafc",
+  "hardware/tools/slam/slam_view.py": "34fae6152cb227de2a431154b487128524b4360cf1e65e28d956e1fe083dc4bd",
+  "launch/rmuc2027.launch.py": "2b793d27dec8586f7b0c81c8cecc126d4ecb759e97fd8c8f8f30e6445c4d71b8",
+  "simulation/revision": "1edb44fc722133114cb1fe8f1170d033a929aae68504a648541cd2f532eb32ab",
+  "src/sentry_navigation/CMakeLists.txt": "a8f33f7b34c01890fe638ccbece240838c99e45c2d4a16236de8f9190e5cf8d5",
+  "src/sentry_navigation/include/sentry/arrival_drift.hpp": "99ced98ecd60d3c925d54248916021da0a1b6f727626ad5fb260d1100fb1a99a",
+  "src/sentry_navigation/include/sentry/arrival_journal.hpp": "fd64366e5055533ee35a563681000f12b52e9c4e2eea3f8294c0be93044d3b37",
+  "src/sentry_navigation/include/sentry/body_echo.hpp": "2adf9d8d93a712d0760392cc18f411840592425b12b40f03be11c13fec181de3",
+  "src/sentry_navigation/include/sentry/cloud_input.hpp": "da6226468a298716045dd3925b210e085e3a4d2a727cf97bf694db6106d3bc89",
+  "src/sentry_navigation/include/sentry/common.hpp": "9410572eb486a9c6d13813bf4a974d96162de5d8211f6e062a1fcd628ce329ee",
+  "src/sentry_navigation/include/sentry/correlation.hpp": "19679e519e4e057586d72918d177f8a5f7d2a6c6d7042740ef26801a089000f7",
+  "src/sentry_navigation/include/sentry/crossing_exit.hpp": "53002fc11e40bcfe6590e0b6daa17ee504e9e27661222ae520fd5c86fa56c331",
+  "src/sentry_navigation/include/sentry/crossing_queue.hpp": "9e37e732f5319a0d91ecdefce1d90366bd9ad51f739f1f185e7362f0eb0b9594",
+  "src/sentry_navigation/include/sentry/deskew.hpp": "b04c7b7a6a907698e05bcc3890f85b7ad61740e0627f22bed8ff162e34e016f4",
+  "src/sentry_navigation/include/sentry/estimator.hpp": "4345a22c70c329e7a2f1c4094843d6f5da6b305079d42b74e2a9fcd001fa387c",
+  "src/sentry_navigation/include/sentry/face_motion.hpp": "5aea287797593f9678fbb70dcc2d23e7b1e5bad43233b8ac3b72302e8debf242",
+  "src/sentry_navigation/include/sentry/journal.hpp": "aa233ba107f7e35a5042bb8db127a1ca02eb12a2a877f794dc31fb5abd423870",
+  "src/sentry_navigation/include/sentry/localizer.hpp": "c26a6e2965c342d8b3b238240afed3633d7acbb2ae8b6363dc88fb28b5a402ce",
+  "src/sentry_navigation/include/sentry/navigator.hpp": "d324d332d012123f18610c5bac80d972aa7cfeb59c7e4a9721e91bc03a918e15",
+  "src/sentry_navigation/include/sentry/online_map.hpp": "5931959c4f7f2892b3d8d70d67f57b8c126fff52d6a5ee53eede6ec0d748fd9e",
+  "src/sentry_navigation/include/sentry/parking_strip.hpp": "c2604d53339878f56a1fc4a8faa39ca1d615cc8cf47127bc5348d76b5d830e98",
+  "src/sentry_navigation/include/sentry/perception.hpp": "ed5f6e60c8cf912c0d09aec905a16b954775fb3d95440abd8986130f5485a55e",
+  "src/sentry_navigation/include/sentry/planner.hpp": "58ea32957c1fe2622c6945c7fea43f9185f867cc7472e6ba8c9606c4319a0b17",
+  "src/sentry_navigation/include/sentry/scan_pair.hpp": "18ee3ce54634faad5a31cf173155cbea247778a26f8fee527ffe990101caaa16",
+  "src/sentry_navigation/include/sentry/spin.hpp": "a9d834cdea647116b11231204b740932974439a74ae503778b9cd3bdbf77b935",
+  "src/sentry_navigation/include/sentry/survey.hpp": "1bfe6a4fc78fc64bff4855811fe46a55dc7d1d50ab5753a83876cf1353e4ee65",
+  "src/sentry_navigation/include/sentry/world.hpp": "453a72c1218b25326ae4544e5cac35205f66cd2a12b248474663d626c0c10e32",
+  "src/sentry_navigation/package.xml": "1b7b41e6f50db7e90f087bbabae3f90d1d1f2aeeda93e6a64bad91058fa79eb2",
+  "src/sentry_navigation/src/body_echo.cpp": "335f1ff21d4283e34316cc9fb15d31de959d86fee6ec4959c3c221eb5e9ca671",
+  "src/sentry_navigation/src/cloud_input.cpp": "c38228cffb2ad5e2b8128a634ed9fdf3bff8a5d322ffc7513d9dac1afb12a42e",
+  "src/sentry_navigation/src/correlation.cpp": "1b4687f022f945150757ba95f2df108c9c99c86ad1d68fa06ae27db324316172",
+  "src/sentry_navigation/src/coverage.cpp": "c765a188cf97f4f5b40875aad6c3ead3c7bda2e6da9505062ee01737b9db1bea",
+  "src/sentry_navigation/src/crossing_queue.cpp": "d27eddece792c4ec89b4ca6beefd668891943875f463c76ded48b8bbe929e3fa",
+  "src/sentry_navigation/src/deskew.cpp": "9127f81e4af2a4a3db843d451946332d9b6b227f2675d177271c5d5607680b93",
+  "src/sentry_navigation/src/estimator.cpp": "681146ac6b1b2e21e4cf333507961da83c7ef1210902c53418755c1338f53c5b",
+  "src/sentry_navigation/src/face_motion.cpp": "9394f8a8d0d9e82a8311f919c7e230262455026bfb4252c05ea21f495594d374",
+  "src/sentry_navigation/src/inspect.cpp": "e6c26f8012780d2e65a82bb494b7d0033081d32adf4c30e4ace4887dc7dbfba5",
+  "src/sentry_navigation/src/localizer.cpp": "12829bd4bbb8cf25802ccab4f215198343f7dd4a58aebbf9fe7caefffbeb6e9d",
+  "src/sentry_navigation/src/navigator.cpp": "5dd15e6a4506545bc8bbaed448a6540058cb0b6e9fe825863dded0a64b901dcb",
+  "src/sentry_navigation/src/node.cpp": "4910b90850a457fe2879db7547d00ed4bc8347a8cc11776bfe9d59824602bb60",
+  "src/sentry_navigation/src/online.cpp": "5840ad100e7e60b7ab5cb7fc262757e3afe3dc4f9c240cf00a3812fa2584d95d",
+  "src/sentry_navigation/src/online_map.cpp": "f0e43ac1dfc2e3eeffa1a3aed4ba4cb9cc97ee060fdd61f5b9c0270d1262a564",
+  "src/sentry_navigation/src/parking_strip.cpp": "4553dcd5c615c550a152f860415cc42e4849553790133c7af4564318349d720e",
+  "src/sentry_navigation/src/perception.cpp": "7ddcc5964a476124c38c08db77e9d065a631f7264c48d8599ace437b1409cdbd",
+  "src/sentry_navigation/src/planner.cpp": "a5cc6621c8fbf6d6a498088f5c5645de393a669c5dacda16285e3a0202729afc",
+  "src/sentry_navigation/src/retrack.cpp": "6433e380ef6fb3bb7b4b4d14a0eccf6ade782d6bbf56ca296925c9442e413386",
+  "src/sentry_navigation/src/scan_pair.cpp": "bd42bd3a1fa220d8569237f239acf0f1ad4ef3fab60821fd32a019db632b9b85",
+  "src/sentry_navigation/src/search.cu": "b2c909dbde710f51e0ccf59fcdff1976dc4c28ef4b118bbcccb370461991f565",
+  "src/sentry_navigation/src/survey.cpp": "243add5e64559c6842ac2713d174aa00f45b6e1abac2d2eaf3cea61f371edf68",
+  "src/sentry_navigation/src/upright.cpp": "3756abfa8a44fa10080e4b6a60ee192148d68fa9b3560b44a8e0feed21fce475",
+  "src/sentry_navigation/src/world.cpp": "b1c7452425539446548f179ff1b8a85905c7e2c5d17910acd6864ddee7445ee1",
+  "tools/adapt.py": "01aae9f6c9695243cdc71bd95d994bdd72741db928e004191c0fa55b85182010",
+  "tools/drawing.py": "7b02990c07001aba05e09c4bd9c570b2096fe0ab5d7390a8ac00810ab11d908c",
+  "tools/observations.py": "01f7f5beea5158e934e6817e7e6ec234c9396c353b65191a9d518b0f24582f1a",
+  "tools/registration.py": "2cfd29b8fc17fd5d35b6c0b26d3bbf341ec5f168a4e613557014015c1a8230dc",
+  "tools/terrain.py": "78f90ec08d0b11bec19fa790293e89f11fa2ec5615ffe029b15926e467208448"
+ },
+ "pending": [],
+ "errors": []
+}</script>
+<script>const strokes = {
+  down: '<path d="m6 9 6 6 6-6"/>', replay: '<path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/>', menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  pause: '<path d="M7 4v16M17 4v16" stroke-width="4"/>',
+  list: '<path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/>',
+  network: '<rect x="8" y="2" width="8" height="6" rx="1.5"/><path d="M12 8v4M5 16v-4h14v4"/><rect x="2" y="16" width="6" height="5" rx="1"/><rect x="16" y="16" width="6" height="5" rx="1"/>',
+  scan: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3M3 12h18"/><circle cx="12" cy="12" r="4"/>',
+  route: '<circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M9 18h8a3 3 0 1 0 0-6H7a3 3 0 1 1 0-6h8"/>',
+  gate: '<path d="M2 20h20M4 20V5h16v15M8 20V9h8v11M5 5l3 4m11-4-3 4"/>',
+  layers: '<path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>',
+  robot: '<rect x="3" y="7" width="18" height="13" rx="4"/><path d="M12 7V3H9M1 12v3m22-3v3M8 12v2m8-2v2m-6 3h4"/>',
+  stack: '<path d="M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/>',
+  history: '<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/>',
+  snow: '<path d="M12 2v20M3.34 7l17.32 10m0-10L3.34 17M9 4l3 2 3-2M9 20l3-2 3 2M4 10l3.2-1.1L7 5M17 19l-.2-3.9L20 14M4 14l3.2 1.1L7 19M17 5l-.2 3.9L20 10"/>',
+  panel: '<rect width="18" height="16" x="3" y="4" rx="2"/><path d="M9 4v16"/>',
+  search: '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4.1 1.95c-.9.6-1.6.8-1.6 2.3M12 16.5v.1"/>',
+  play: '<path d="M6 4a1 1 0 0 1 1.5-.86L20 11.1a1 1 0 0 1 0 1.8L7.5 20.86A1 1 0 0 1 6 20z" fill="currentColor" stroke="none"/>',
+  right: '<path d="m9 6 6 6-6 6"/>', left: '<path d="m15 6-6 6 6 6"/>',
+  arrow: '<path d="M3 12h17m-6-6 6 6-6 6"/>', up: '<path d="M6 18 18 6M6 6h12v12"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>', minus: '<path d="M5 12h14"/>', plus: '<path d="M5 12h14M12 5v14"/>',
+  fit: '<path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/><rect x="8" y="9" width="8" height="6" rx="1"/>',
+  expand: '<path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M3 4l6 6m12-6-6 6M3 20l6-6m12 6-6-6"/>',
+  book: '<path d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"/>',
+  radar: '<circle cx="12" cy="12" r="2"/><path d="M11 2a10 10 0 1 0 11 11M11 6a6 6 0 1 0 7 7M14 10l6-6"/>',
+  map: '<path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16"/>',
+  locate: '<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>',
+  flag: '<path d="M5 22V4c6-5 9 5 16 0v10c-7 5-10-5-16 0"/>',
+  steer: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M3 10h7m4 0h7m-9 5v6"/>',
+  shield: '<path d="M12 2c3 2 6 3 8 3v6c0 5-3 8-8 11-5-3-8-6-8-11V5c2 0 5-1 8-3Z"/><path d="m8.5 12 2.5 2.5 4.7-5"/>',
+  filter: '<path d="M3 4h18l-7 9v6l-4 2v-8z"/>',
+  compass: '<circle cx="12" cy="12" r="9"/><path d="m16 8-2 6-6 2 2-6z"/>',
+  boxes: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  split: '<path d="M12 21v-6L5 8V3m-3 4 3-4 3 4m7 5 4-4V3m-3 4 3-4 3 4"/>',
+  slope: '<path d="M2 19h20V6zM3 13l10-7m-5-1 5 1-1 5"/>',
+  lift: '<path d="M4 20h16M12 4v12M6 10l6-6 6 6"/>',
+  fold: '<path d="M4 20h16M12 4v12M6 10l6 6 6-6"/>',
+  lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/>',
+  save: '<path d="M4 3h12l5 5v13H3V3zM8 3v6h8V3M7 21v-7h10v7"/>',
+  code: '<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+};
+function icon(name, size = 20) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${strokes[name]}</svg>`;
+}
+
+
+// Small mechanical studies share the same light source and oblique projection.
+function materials() {
+  const ramps = {
+    nickel:['#8d9c9e','#f7fbfb','#ced8d9','#9caaaf','#748080','#aebbbd'],
+    steel:['#172328','#637275','#38464c','#162529','#101b1d','#344648'],
+    glass:['#132d30','#277575','#0c4445','#152a2f','#081e21','#124542'],
+    white:['#fff','#dce6e8'], edge:['#c2ced0','#839699'],
+    face:['#536166','#1d2c30'], mint:['#52d9bf','#009c86','#006c62'],
+    rim:['#cfffee','#00b399','#006959'], ember:['#ffb34d','#ec6532','#c04215']
+  };
+  return `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+    ${Object.entries(ramps).map(([k,stops])=>`<linearGradient id="metal-${k}" y2="${['white','face','edge','mint','ember'].includes(k)?'100%':'0%'}">
+      ${stops.map((v,i)=>`<stop offset="${i/(stops.length-1)}" stop-color="${v}"/>`).join('')}</linearGradient>`).join('')}
+    <radialGradient id="shade"><stop stop-color="#19343d" stop-opacity=".42"/><stop offset="1" stop-color="#345553" stop-opacity="0"/></radialGradient>
+    <pattern id="mesh" width="14" height="7" patternUnits="userSpaceOnUse">
+      <path d="m0 0 14 7m0-7L0 7" stroke="#819c9d" stroke-width=".55" opacity=".7"/></pattern>
+  </defs></svg>`;
+}
+const repeat = (count,fn) => Array.from({length:count},(_,i)=>fn(i)).join('');
+const paints = {
+  porcelain:['url(#metal-white)','#bccacc','url(#metal-edge)'],
+  graphite:['url(#metal-face)','#304044','#1a292d'],
+  iron:['#849497','#556568','#3d5053'],
+  jade:['#5cdbc3','#1ca88f','#077f72'],
+  gold:['#ffc368','#f69035','#ce511e'],
+};
+// x,y is the centre on the bottom face.
+function prism(x,y,w,d,h,material='porcelain') {
+  const [top,l,r]=paints[material], a=(w+d)/2, b=(w-d)/2;
+  return `<g transform="translate(${x} ${y})">
+    <path fill="${l}" d="M-${a} ${-b/2}l${w} ${w/2}v-${h}l-${w} -${w/2}z"/>
+    <path fill="${r}" d="M${b} ${a/2}l${d} -${d/2}v-${h}l-${d} ${d/2}z"/>
+    <path fill="${top}" stroke="#fff" stroke-opacity=".6" stroke-width=".7" d="M-${a} ${-b/2-h}l${d} -${d/2} ${w} ${w/2} -${d} ${d/2}z"/></g>`;
+}
+function disk(y,r,h,side='nickel',top='white',pitch=.375) {
+  const t=r*pitch;
+  return `<path d="M${80-r} ${y-h}v${h}a${r} ${t} 0 0 0 ${r*2} 0v-${h}" fill="url(#metal-${side})"/>
+    <ellipse cx="80" cy="${y-h}" rx="${r}" ry="${t}" fill="url(#metal-${top})" stroke="#fff" stroke-opacity=".53" stroke-width=".7"/>`;
+}
+function rings(y,rs,color='#659490',pitch=.4) {
+  return `<g fill="none" stroke="${color}" transform="translate(80 ${y})">
+    ${rs.map((r,i)=>`<ellipse rx="${r}" ry="${r*pitch}" stroke-width="${i===0?1.6:1.1}" stroke-dasharray="${i===rs.length-1?'3 4':'none'}"/>`).join('')}</g>`;
+}
+function scanner() {
+  return rings(67,[54,69]) + disk(73,38,6,'steel','face') + disk(68,40,5) +
+    disk(61,34,6,'steel','face') + disk(56,34,3,'rim','mint') + disk(53,34,19,'glass','face') +
+    `<path d="M51 40v16m4-14v16m40-12v15" stroke="#c1fff4" stroke-width="2" opacity=".42"/>
+    <path d="M47 40L13 27v22l34 4m66-6 31-14v17l-31 6" fill="#13d1b0" opacity=".16"/>`+
+    disk(34,35,4,'steel','face')+disk(30,36,5)+disk(25,30,2,'nickel','white')+
+    `<ellipse cx="80" cy="23" rx="18" ry="6.8" stroke="#aabbbc" fill="#d6dedf"/>
+    <ellipse cx="80" cy="23" rx="14" ry="5.3" fill="url(#metal-white)"/>
+    ${repeat(4,i=>`<circle cx="${[54,105,80,80][i]}" cy="${[23,23,14,32][i]}" r="1.45" fill="#52696c"/>`)}
+    <path d="M65 74l12 2m6 0 4-.3" stroke="#43575b" stroke-width="2"/>`;
+}
+function pin() {
+  const shape='M80 70C75 62 58 45 58 31a22 22 0 1 1 44 0c0 14-17 31-22 39Z M80 42a11 11 0 1 0 0-22 11 11 0 1 0 0 22Z';
+  return rings(72,[17,37,62],'#599c97')+
+    `<path d="M10 72h48m44 0h48M80 83v17M30 53l12 5m76 28 12 5M30 91l12-5m76-28 12-5" stroke="#43656a" stroke-width="1.8"/>
+    <ellipse cx="80" cy="72" rx="8" ry="3.4" fill="#008b78"/>
+    <path d="${shape}" transform="translate(5 -1)" fill-rule="evenodd" fill="#116861"/>
+    <path d="${shape}" fill-rule="evenodd" fill="url(#metal-mint)" stroke="#008775" stroke-width="1.15"/>
+    <path d="M62 40a20 20 0 0 1 23-28" fill="none" stroke="#c1fff5" opacity=".8" stroke-width="1.6"/>`;
+}
+function flag(x,y) {
+  return `<g transform="translate(${x} ${y})"><ellipse rx="7" ry="3" fill="#21353a"/>
+    <path d="M0 0v-60" stroke="#253439" stroke-width="3" stroke-linecap="round"/>
+    <path d="M1-58C14-65 23-47 43-56l-9 14 8 9C24-25 15-42 1-34z" fill="url(#metal-ember)"/>
+    <path d="M1-58c14-6 23 11 42 2" stroke="#ffcd7b" stroke-width="1.3" fill="none"/></g>`;
+}
+function goal() {
+  return disk(74,51,5,'steel','face')+disk(69,53,5)+
+    `<g transform="translate(80 64) scale(1 .375)" stroke="#486168" fill="none">
+      <circle r="42" stroke-width="3"/><circle r="25" stroke-width="5" stroke="#0aab91"/>
+      <path d="M-59 0h22m74 0h22M0 37v22" stroke-width="3"/></g>`+flag(80,64);
+}
+function field(route=false) {
+  return prism(80,65,64,64,6,'graphite')+prism(80,59,64,64,3,'iron')+
+    prism(80,55,65,65,5)+`<path d="M15 50 80 17.5 145 50 80 82.5Z" fill="url(#mesh)"/>`+
+    prism(74,34,11,27,10,'iron')+prism(56,45,12,10,9)+prism(95,59,24,10,10,'iron')+
+    (route?`<path d="M53 63l15-8 10 5 10-5-17-9 12-6 13 6 17-9" fill="none" stroke="#00a689" stroke-width="4" stroke-linejoin="round"/>
+       <ellipse cx="53" cy="63" rx="5" ry="3.4" fill="#13baa2" stroke="#fff" stroke-width="1.5"/>
+       <ellipse cx="113" cy="37" rx="5.5" ry="3.5" fill="#fa7d29" stroke="white" stroke-width="1.4"/>
+       <path d="M113 35V13l19 5-19 8" fill="#f78130" stroke="#e77324" stroke-width="1.5"/>`:
+       prism(98,38,17,13,20)+prism(47,56,17,11,14,'jade')+prism(120,50,10,16,22)+prism(74,65,10,10,9));
+}
+function scan() {
+  return rings(65,[27,46,69],'#88a9a9')+
+    `<path d="M80 67L21 41Q50 26 85 34Z" fill="#41dcc4" opacity=".25"/>`+
+    prism(51,60,22,22,32,'jade')+prism(98,50,16,16,22,'iron')+prism(108,76,23,23,39)+
+    `<g fill="none" stroke="#009d88" stroke-width="1.9">
+      <path d="M24 44V26l17-8m75-2 19 10v15M24 62v12l17 8m76 7 18-9V62"/>
+      <path d="M18 49l123-1" stroke="#11bf9e" stroke-dasharray="3 2"/></g>
+      ${repeat(31,i=>`<circle cx="${25+(i*37)%110}" cy="${32+(i*17)%43}" r="1.1" fill="#157e71"/>`)}`;
+}
+function rover() {
+  function wheel(x,y) {
+    return `<g transform="translate(${x} ${y}) rotate(-15)">
+      <path d="M-12 1A11 17 0 0 1 0-16l8 5L4 20l-10-5Q-12 12-12 1" fill="#304047"/>
+      <ellipse cx="5" cy="4" rx="11" ry="16" fill="#19272d" stroke="#52696c" stroke-width="3" stroke-dasharray="4 2"/>
+      <ellipse cx="5" cy="4" rx="6.5" ry="10" fill="url(#metal-nickel)"/>
+      <ellipse cx="6" cy="4" rx="3.6" ry="6" fill="#23393c"/></g>`;
+  }
+  return wheel(37,57)+wheel(74,72)+prism(80,67,54,40,15,'graphite')+
+    wheel(99,73)+wheel(121,61)+prism(80,57,54,39,8,'iron')+prism(81,49,56,40,8)+
+    `<path fill="#038975" d="m39 40 32 16v10L39 50z"/><path d="m45 45 19 9" stroke="#a7ffdf" stroke-width="2"/>`+
+    disk(38,26,6,'steel','face')+prism(80,34,25,23,13,'graphite')+prism(80,21,27,24,4)+
+    disk(16,11,8,'glass','white')+`<path d="m71 12q9 5 18 0" stroke="#13d6b6" stroke-width="2" fill="none"/>
+    <path d="M64 22l9 4v5l-9-4z" fill="#65efd1"/>`;
+}
+function shield() {
+  const d='M80 7Q99 18 116 19v24Q116 70 80 88Q44 70 44 43V19Q61 18 80 7';
+  return `<g transform="translate(9 1) skewX(-6)">
+    <path d="${d}" fill="#506766" transform="translate(4 3)"/><path d="${d}" fill="url(#metal-nickel)" stroke="#778985"/>
+    <path d="${d}" transform="translate(9.6 6) scale(.88)" fill="url(#metal-mint)" stroke="white" stroke-width="1.9"/>
+    <path d="M80 15v65C51 62 50 55 50 24Q66 22 80 15" fill="#70ffce" opacity=".17"/>
+    <path d="M64 44l12 12 21-23" stroke="#006957" stroke-width="8" fill="none"/>
+    <path d="M64 42l12 12 21-23" stroke="#fff" stroke-width="7" stroke-linejoin="round" fill="none"/></g>`;
+}
+function gauge() {
+  return prism(80,82,35,29,9,'graphite')+`<g transform="translate(81 46) skewY(-8)">
+    <ellipse cx="6" cy="0" rx="40" ry="39" fill="#536366"/>
+    <circle r="41" fill="url(#metal-nickel)" stroke="#77898b"/>
+    <circle r="36" fill="url(#metal-face)" stroke="#f3ffff" stroke-width="2"/>
+    <path d="M-25 17A30 30 0 0 1 9-29" stroke="#47d9b9" stroke-width="4" fill="none"/>
+    <path d="M17-25A30 30 0 0 1 28-11" stroke="#ff9252" stroke-width="4" fill="none"/>
+    ${repeat(15,i=>`<path d="M0-22v-4" transform="rotate(${-123+i*17.5})" stroke="white" stroke-width="1.45"/>`)}
+    <path d="M-4-3L23-21 2 4Z" fill="#ff8b44"/><circle r="5" fill="white"/><path d="M-10 17h20" stroke-width="4" stroke="#23b999"/></g>`;
+}
+function passage() {
+  return prism(80,69,68,49,5)+prism(48,51,13,29,36,'iron')+prism(106,79,13,29,36,'iron')+
+    prism(77,33,76,34,10)+`<path d="M30 16l76 38v7L30 23Z" fill="#ef994d"/>
+     ${repeat(8,i=>`<path d="M${35+i*9} ${19+i*4.5}l-4 5" stroke="#354244" stroke-width="4"/>`)}`;
+}
+function planes() {
+  return [74,57,40].map((y,i)=>prism(80,y,51,51,5,i===1?'jade':'porcelain')).join('')+
+    `<path d="m29 35 51-25 51 25-51 26Z" fill="url(#mesh)"/>`;
+}
+function mini(body,x,y,s) {
+  return `<g transform="translate(${x} ${y}) scale(${s}) translate(-80 -50)">${body}</g>`;
+}
+function radarSweep() {
+  return rings(61,[18,42,65],'#478780',.53)+
+   `<path d="M80 61 24 44Q60 11 124 33Z" fill="#09bf9a" opacity=".32"/>
+    <path d="M80 61l44-28" stroke="#009079" stroke-width="3"/>
+    ${[[57,43],[99,58],[87,72],[45,69]].map(([x,y])=>
+      `<circle cx="${x}" cy="${y}" r="4" fill="#099479" stroke="#fff" stroke-width="1.5"/>`).join('')}`+
+    mini(pin(),108,29,.65);
+}
+function foldHead(up) {
+  return mini(rover(),68,62,.8)+`<path d="M100 15v43m-11 ${up?'-32':'-11'} 11 ${up?'-12':'11'} 11 ${up?'12':'-11'}"
+    transform="translate(17 0)" fill="none" stroke="#009478" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>`;
+}
+function brake() {
+  return disk(76,44,6,'steel','face') + disk(70,45,5) +
+    `<path d="M64 4h32l20 21v30L96 75H64L44 55V25z" fill="url(#metal-ember)" stroke="#cf632d" stroke-width="1.5"/>
+      <path d="M66 9h28l17 18v26L94 70H66L49 53V27z" fill="none" stroke="white" stroke-width="2.4"/>
+      <path d="M62 39h36" stroke="white" stroke-width="10"/>`;
+}
+function ramp() {
+  return prism(80,64,62,50,6,'iron')+`<path d="M24 55 86 86 136 61V29L74 55Z" fill="#9ba9a8"/>
+    <path d="M24 55 86 86 136 29 74 1Z" fill="url(#metal-white)" stroke="#bccccc"/>
+    <path d="M54 66 98 16M77 20l22-4-2 20" fill="none" stroke="#00a88c" stroke-width="4"/>`;
+}
+function storage() {
+  return repeat(3,i=>disk(78-i*20,41,15,'steel','edge')+disk(64-i*20,41,3,'nickel','white')+
+    `<path d="M61 ${73-i*20}l12 2" stroke="#51facb" stroke-width="3"/>`);
+}
+function loosePoints() {
+  return `<path d="M18 60 80 28 143 60 80 93Z" fill="url(#mesh)"/>
+    ${repeat(3,i=>{
+      const [x,y]=[[51,47],[92,28],[108,64]][i];
+      return `<g transform="translate(${x} ${y})">
+       <rect x="-20" y="-16" width="40" height="32" rx="7" fill="#bfe2db66" stroke="#478a87" stroke-dasharray="4 2"/>
+       ${repeat(21,n=>`<circle cx="${Math.sin(n*5)*n*.72}" cy="${Math.cos(n*7)*n*.58}" r="1.9" fill="${i===1?'#e67e3e':'#008e7b'}"/>`)}</g>`;
+    })}`;
+}
+function cloudFilter() {
+  return `<path d="M31 32H129L87 69V86L73 92V69z" fill="url(#metal-nickel)"/>
+    <ellipse cx="80" cy="32" rx="49" ry="10" fill="url(#metal-face)" stroke="#91a6a3" stroke-width="2"/>
+    ${repeat(27,i=>`<circle cx="${80+Math.sin(i*13)*31}" cy="${6+(i*11)%32}" r="2.8" fill="${i%6?'#14be9e':'#e58343'}"/>`)}`;
+}
+function waiting() {
+  return prism(80,65,65,65,7,'graphite')+prism(80,58,65,65,3,'iron')+
+    `<path d="M35 76l85-42M36 33l85 43" stroke="#fcfffd" stroke-dasharray="5 4" stroke-width="1.5"/>`+
+    prism(58,44,22,12,12,'gold')+prism(56,36,14,11,6)+
+    prism(61,65,13,21,12,'jade')+prism(61,55,12,14,6)+
+    `<path d="m70 54 10 6" stroke="#fff4a9" stroke-width="3"/>`;
+}
+function latch(){
+  return `<path d="M57 41V30a23 23 0 1 1 46 0v13" stroke="#567476" fill="none" stroke-width="10"/>
+    <path d="M55 42V30a23 23 0 1 1 46 0v13" stroke="#bfcac9" fill="none" stroke-width="6"/>
+    <rect x="49" y="39" width="71" height="51" rx="8" fill="#05685d"/>
+    <rect x="42" y="35" width="71" height="51" rx="8" fill="url(#metal-mint)" stroke="#208278"/>
+    <circle cx="77" cy="56" r="7" fill="white"/><path d="M77 56V72" stroke="white" stroke-width="6"/>`;
+}
+const variants={
+  clean:cloudFilter, search:radarSweep, cluster:loosePoints, grade:ramp, yield:waiting,
+  arrive:()=>goal()+mini(rover(),57,67,.52), lock:latch, fold:()=>foldHead(false), raise:()=>foldHead(true),
+  cross:()=>passage()+mini(rover(),76,66,.4), interlock:brake, save:storage,
+  track:()=>`<path d="M15 44h26m-18 9h34M14 62h21" stroke="#00997d" stroke-width="3" stroke-linecap="round"/>`+mini(rover(),93,49,.9),
+  register:()=>mini(planes(),65,49,.93)+mini(pin(),109,52,.75),
+  reuse:()=>mini(field(),68,50,.9)+mini(pin(),109,32,.62),
+  fuse:()=>mini(planes(),52,47,.69)+mini(planes(),106,54,.73),
+  locate:radarSweep, near:()=>rings(61,[41,64])+mini(rover(),80,51,.69)
+};
+
+
+const studies = {radar:scanner, locate:pin, map:field, scan, route:()=>field(true), flag:goal,
+  steer:gauge, shield, robot:rover, gate:passage, layers:planes};
+function model(n,key) {
+  const illustration = variants[key] || studies[n.icon] || field;
+  return `<svg class="model" viewBox="0 0 160 104" aria-hidden="true"><ellipse cx="80" cy="82" rx="68" ry="20" fill="url(#shade)"/>${illustration()}</svg>`;
+}
+</script>
+<script>// Illustration only. The floor comes from the packaged training map. The
+// hand-picked trace is a teaching example, not vehicle telemetry or an A* run.
+const demoTrace = [[15,12],[15,21],[20,26],[36,28],[43,34],[43,43],[52,57],
+  [58,65.5],[62,67.28],[68.25,67.28],[80,67.28],[92,68],[96.18,67],
+  [96.18,64.25],[96.18,58],[101,51],[119,48],[129,51],[131,62]];
+const fieldType = id => {
+  if (page==='passage' || id==='opening') return 'gate';
+  if (['world','frames','online','save','register','fuse','reuse','refresh','realmap','slam'].includes(id)) return 'map';
+  if (['sensor','scene','pose','clean','cluster','refine','search','trust','track','mid','lio','locate'].includes(id)) return 'scan';
+  return 'route';
+};
+const modes = {gate:'通道位置',map:'地形示意',scan:'扫描示意',route:'路径示意'};
+function fieldView(id) {
+  const mode=fieldType(id);
+  return `<figure class="field"><canvas width="900" height="452" aria-label="RMUC 2027 训练地图上的${modes[mode]}"></canvas>
+    <figcaption>${modes[mode]}</figcaption>
+    <button data-enlarge title="放大示意图" aria-label="放大示意图">${icon('expand',16)}</button>
+    ${['route','scan'].includes(mode)?`<button data-run aria-label="播放${modes[mode]}" title="播放${modes[mode]}">${icon('play',17)}</button>`:''}</figure>`;
+}
+function drawField(container,id) {
+  const cv=container.querySelector('canvas'), ctx=cv.getContext('2d');
+  const {width:w,height:h,cells,gates}=data.terrain;
+  const mode=fieldType(id);
+  const at=(x,y)=>parseInt(cells[Math.floor(y)*w+Math.floor(x)],36);
+  const point=(x,y,z=0)=>[450+4.76*(x-w/2)+1.23*(y-h/2),229+.86*(x-w/2)-2.9*(y-h/2)-z];
+  const ground=([x,y])=>point(x,y,(at(x,y)&15)*1.7+6);
+  function line(coords,c,width=1) {
+    ctx.beginPath(); coords.forEach(([x,y])=>ctx.lineTo(x,y));
+    ctx.strokeStyle=c;ctx.lineWidth=width;ctx.stroke();
+  }
+  function dot([x,y],r,col) {
+    ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.fillStyle=col;ctx.fill();
+  }
+  ctx.lineCap='round';ctx.lineJoin='round';
+  // Use one projection for the measuring grid, the floor samples and the trace.
+  for(let i=-45;i<200;i+=5){
+    line([point(i,-50),point(i,130)],'#365154',.75);
+    line([point(-70,i),point(216,i)],'#365154',.75);
+  }
+  for(let y=h-1;y>=0;y--) {
+    for(let x=0;x<w;x++){
+      const cell=at(x,y), z=cell&15, wall=cell>=16;
+      const [u,v]=point(x+.5,y+.5,z*1.7);
+      const noise=(x*211+y*137+x*y*31)%101/100;
+      if(wall){
+        ctx.fillStyle='#4681829c';
+        ctx.fillRect(u-2.5,v-18,5,19);
+        ctx.fillStyle=noise>.42?'#b1d3cd':'#7aaaa6';
+        ctx.fillRect(u-2.5,v-21,5,3.6);
+        for(let j=0;j<4;j++){
+          ctx.fillStyle='rgba(160,237,221,'+(.16+noise*.47)+')';
+          ctx.fillRect(u-1,v-j*5,2,1.8);
+        }
+      }else{
+        ctx.fillStyle=z>4?'#2d5355':'#1d383c';
+        ctx.fillRect(u-2.5,v-1.8,5.1,3.7);
+        ctx.fillStyle=`rgba(147,220,210,${.1+noise*.34+z*.012})`;
+        ctx.fillRect(u-1,v-1,2,2);
+      }
+    }
+  }
+  if(mode==='map'||mode==='gate'){
+    for(const [index,gate] of gates.entries()){
+      const p=point(gate.x,gate.y,gate.floor*68);
+      dot(p,mode==='gate'?12:7,'#ffd885');
+      dot(p,mode==='gate'?6:3,'#103438');
+      if(mode==='gate') {
+        const label=[p[0]+[-29,29,0,0,-24,24][index],p[1]+(gate.y>37?-46:46)];
+        line([p,label],'#ffd885',2);
+        dot(label,20,'#fee8be');ctx.fillStyle='#143130';ctx.font='bold 27px sans-serif';ctx.textAlign='center';
+        ctx.fillText(index,label[0],label[1]+9);
+      }
+    }
+    return;
+  }
+  const trail=demoTrace.map(ground);
+  const baseLayer=ctx.getImageData(0,0,cv.width,cv.height);
+  function frame(progress) {
+    ctx.putImageData(baseLayer,0,0);
+    if(mode==='scan'){
+      const [x,y]=trail[4];
+      ctx.save();ctx.translate(x,y);ctx.scale(1,.63);
+      for(let r=60;r<=250;r+=60) {
+        ctx.beginPath();ctx.arc(0,0,r,0,Math.PI*2);
+        ctx.strokeStyle='#7ef8d8ab';ctx.lineWidth=2;ctx.stroke();
+      }
+      ctx.rotate(-.52+Math.PI*2*progress);
+      ctx.beginPath();ctx.moveTo(0,0);ctx.arc(0,0,255,-1.4,0);ctx.closePath();
+      ctx.fillStyle='#46eaca52'; ctx.fill();line([[0,0],[255,0]],'#7fffe2',3);
+      ctx.restore();dot([x,y],14,'#fff');dot([x,y],8,'#12af96');
+    }else{
+      ctx.setLineDash([9,12]);line(trail,'#dceee8ab',4);ctx.setLineDash([]);
+      const f=progress*(trail.length-1),i=Math.min(Math.floor(f),trail.length-2);
+      const cursor=trail[i].map((val,j)=>val+(trail[i+1][j]-val)*(f-i));
+      const visible=[...trail.slice(0,i+1),cursor];
+      line(visible,'#093f3d',12);
+      ctx.shadowColor='#00eaba';ctx.shadowBlur=16;line(visible,'#36ffd1',6);ctx.shadowBlur=0;
+      for(const [a,b] of [[2,3],[5,6],[9,10],[15,16]]) {
+        if(b>f) continue;
+        const [x1,y1]=trail[a], [x2,y2]=trail[b];
+        ctx.save();ctx.translate((x1+x2)/2,(y1+y2)/2);ctx.rotate(Math.atan2(y2-y1,x2-x1));
+        line([[-6,-8],[4,0],[-6,8]],'#fff',4.5);ctx.restore();
+      }
+      dot(trail[0],12,'white');dot(trail[0],7,'#008772');
+      if(progress<1) {dot(cursor,25,'#33efc450');dot(cursor,12,'white');}
+      const [x,y]=trail.at(-1);
+      dot([x,y],12,'#fff');dot([x,y],8,'#ff9046');
+      line([[x,y],[x,y-49]],'#ff9946',5);
+      ctx.fillStyle='#ff984c';ctx.beginPath();ctx.moveTo(x,y-52);ctx.lineTo(x+33,y-40);ctx.lineTo(x,y-27);ctx.fill();
+    }
+  }
+  frame(1);
+  const button=container.querySelector('[data-run]');
+  let request, start, time=0;
+  function playIcon(playing) {
+    button.innerHTML=icon(playing?'pause':'play',17);
+    button.title=(playing?'暂停':'播放')+modes[mode];
+    button.setAttribute('aria-label',button.title);
+  }
+  function tick(now){
+    if(!cv.isConnected) return;
+    time=Math.max(0,Math.min(1,(now-start)/4500));frame(time);
+    if(time<1) request=requestAnimationFrame(tick);
+    else {request=null;time=0;playIcon(false);}
+  }
+  button.onclick=()=>{
+    if(request) {cancelAnimationFrame(request);request=null;playIcon(false);}
+    else {start=performance.now()-time*4500;playIcon(true);request=requestAnimationFrame(tick);}
+  };
+}
+</script>
+<script>const $ = id => document.getElementById(id);
+const data = JSON.parse($('architecture').textContent);
+const {nodes, views, stack, base, changes, pending, errors} = data;
+// Link changed files to their readers, without inferring a new algorithm from a diff.
+const affected = new Set();
+for(const [id,n] of Object.entries(nodes)){
+  const inputs=[...n.refs.map(r=>r[0]),...n.params.map(k=>data.params[k][2])];
+  if(inputs.some(path=>pending.includes(path))) affected.add(id);
+}
+const extra = {stack:{title:'技术栈'}, history:{title:'版本记录'}};
+const mobile = matchMedia('(max-width:920px)');
+const esc = str => String(str).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const mapHTML = (items, fn) => items.map(fn).join('');
+const entries = obj => Object.entries(obj);
+const tile = n => `<span class="tile">${icon(n.icon,22)}</span>`;
+const body = document.body;
+const modal = $('modal');
+let page, selected, view, tour = false;
+let zoom=1, fit=1, panX=0, panY=0, graphW=1, graphH=1, positions={};
+
+document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML=icon(el.dataset.icon));
+body.insertAdjacentHTML('afterbegin',materials());
+$('chapters').innerHTML=mapHTML(entries(views),([key,entry])=>
+   `<a href="#${key}" data-page="${key}">${entry.title}</a>`);
+$('current').innerHTML=`<span>${esc(changes[0][0])}</span>${icon('down',15)}`;
+if (pending.length || errors.length) {
+  $('warning').hidden=false;
+  $('warning').textContent=`工作区有 ${pending.length} 个相关文件已变化，解读待复核。查看变化`;
+}
+
+// Arrow paths are routed in the gaps between adjacent rows, or outside for feedback.
+const colors={feedback:'#809999',branch:'#ce702c',highlight:'#008a74',normal:'#849696'};
+function wire(link, width, height, gap, small) {
+  const [from,to]=link.split(/[>~?]/), a=positions[from], b=positions[to];
+  const feedback=link.includes('~'), conditional=link.includes('?');
+  const active=from===selected || to===selected;
+  const kind=feedback?'feedback':conditional?'branch':active?'highlight':'normal';
+  const stroke=colors[kind], pen=active?2.3:1.55;
+  let x=a.x, y=a.y, endX=b.x, endY=b.y, path;
+  const dx=Math.sign(b.x-a.x), dy=Math.sign(b.y-a.y);
+  if (feedback) {
+    const turn=small?9:13, left=small?9:26;
+    x-=width/2; endX-=width/2+3;
+    path=`M${x} ${y} H${left+turn} Q${left} ${y} ${left} ${y-turn} V${endY+turn} Q${left} ${endY} ${left+turn} ${endY} H${endX}`;
+  } else if (!dy) {
+    x+=dx*width/2; endX-=dx*(width/2+3);
+    path=`M${x} ${y} H${endX}`;
+  } else {
+    y+=dy*height/2; endY-=dy*(height/2+3);
+    if (!dx) path=`M${x} ${y} V${endY}`;
+    else {
+      x+=dx*width*.28; endX-=dx*width*.28;
+      const r=Math.min(gap*.18,14), center=(y+endY)/2;
+      path=`M${x} ${y} V${center-r*dy} Q${x} ${center} ${x+r*dx} ${center} H${endX-r*dx} Q${endX} ${center} ${endX} ${center+r*dy} V${endY}`;
+    }
+  }
+  const label = view.labels[link];
+  let caption='';
+  if (label && !small && Math.abs(y-endY)>46) {
+    const w=label.length*13+18;
+    caption=`<g transform="translate(${(x+endX)/2} ${(y+endY)/2})">
+      <rect x="${-w/2}" y="-11" width="${w}" height="22" rx="5" fill="var(--paper)"/>
+      <text text-anchor="middle" font-size="12.5" fill="${active?'#006d5d':'#566b6d'}" y="4.5">${label}</text></g>`;
+  }
+  return `<path class="${active?'active-wire':''}" d="${path}" fill="none" stroke="${stroke}" stroke-width="${pen}" ${feedback||conditional?'stroke-dasharray="6 5"':''} marker-end="url(#${kind})"/>
+    <circle cx="${x}" cy="${y}" r="3" fill="white" stroke="${stroke}" stroke-width="1.7"/>${caption}`;
+}
+function place() {
+  const area=$('viewport'), scale=fit*zoom;
+  const maxX=Math.max(0,(graphW*scale-area.clientWidth)/2+50);
+  const maxY=Math.max(0,(graphH*scale-area.clientHeight)/2+50);
+  panX=Math.min(maxX,Math.max(-maxX,panX));
+  panY=Math.min(maxY,Math.max(-maxY,panY));
+  const startX=(area.clientWidth-graphW*scale)/2+panX;
+  const startY=(area.clientHeight-graphH*scale)/2+panY;
+  $('diagram').style.transform=`translate(${startX}px,${startY}px) scale(${scale})`;
+  $('percent').textContent=Math.round(zoom*100)+'%';
+  $('minus').disabled=zoom<=.6;
+  $('plus').disabled=zoom>=2;
+}
+function resizeZoom(amount) {
+  zoom=Math.max(.6,Math.min(2,Math.round((zoom+amount)*10)/10));
+  place();
+}
+function resetZoom() { zoom=1; panX=panY=0; place(); }
+function draw() {
+  if(!view) return;
+  const area=$('viewport'), W=area.clientWidth, H=area.clientHeight;
+  if(!W || !H) return;
+  const small=W<700;
+  const width=small?111:190, height=small?112:158;
+  const margin=small?29:72;
+  const across=Math.max(small?28:86,Math.min(small?68:190,(W-3*width-2*margin)/2));
+  const available=Math.min(1.2,W/(3*width+2*across+2*margin));
+  const gap=Math.max(56,Math.min(small?116:136,(H/available-height*3-50)/2));
+  graphW=3*width+2*across+2*margin;
+  graphH=height*3+2*gap+36;
+  fit=Math.min(available,H/graphH);
+  const focused=document.activeElement?.dataset?.node;
+  positions={};
+  const cards=view.rows.map((row,r)=>mapHTML(row,(key,c)=>{
+    const node=nodes[key], left=margin+c*(width+across), top=18+r*(height+gap);
+    positions[key]={x:left+width/2,y:top+height/2};
+    return `<button class="node ${key===selected?'chosen':''}" aria-pressed="${key===selected}" data-node="${key}" style="left:${left}px;top:${top}px;width:${width}px;height:${height}px;">
+      ${model(node,key)}<span class="name"><b>${node.name}</b><small>${node.sub}</small></span>
+      ${affected.has(key)?'<span class="pending" title="相关源码待复核" aria-label="相关源码待复核"></span>':''}
+      ${tour?`<span class="number">${view.order.indexOf(key)+1}</span>`:''}</button>`;
+  })).join('');
+  $('cards').classList.toggle('small',small);
+  $('cards').innerHTML=cards;
+  if(focused) $('cards').querySelector(`[data-node="${focused}"]`)?.focus({preventScroll:true});
+  $('wires').setAttribute('width',graphW);
+  $('wires').setAttribute('height',graphH);
+  $('wires').innerHTML=`<defs>${mapHTML(entries(colors),([key,color])=>
+    `<marker id="${key}" viewBox="0 0 10 10" markerWidth="9" markerHeight="9" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5 0 10 2 5Z" fill="${color}"/></marker>`)}</defs>`+
+    mapHTML(view.links,link=>wire(link,width,height,gap,small));
+  place();
+}
+function showDetail() {
+  const n=nodes[selected], index=view.order.indexOf(selected);
+  $('count').innerHTML=`<b>${index+1}</b> / ${view.order.length}`;
+  $('prev').disabled=index===0;
+  $('next').disabled=index===view.order.length-1;
+  $('tour').innerHTML=tour?icon('close',16)+'退出讲解':icon('play',16)+'逐步讲解';
+  $('moduleTitle').textContent=n.name;
+  const refs=mapHTML(n.refs,([file,anchor,line])=>
+    `<li><b>${esc(file.split('/').at(-1))}</b> <em>${line?'L'+line:'待核对'}</em>
+      <code>${esc(anchor)}</code><small>${esc(file)}</small></li>`);
+  const more=n.more && n.more!==page ? `<button class="more" data-page="${n.more}">查看${views[n.more].title}${icon('right',16)}</button>`:'';
+  const params=mapHTML(n.params,key=>{
+    const [label,value,file]=data.params[key];
+    return `<div><dt>${label}</dt><dd>${esc(value)}<small>${esc(file)}</small></dd></div>`;
+  });
+  const tabs=[['how','工作原理'],['io','输入输出'],['refs','源码位置']];
+  const links=(incoming)=>mapHTML(view.links.flatMap(edge=>{
+    const [from,to]=edge.split(/[>~?]/);
+    return (incoming?to:from)===selected?[incoming?from:to]:[];
+  }),key=>`<button data-node="${key}">${nodes[key].name}${icon('right',13)}</button>`);
+  $('detail').innerHTML=`
+    ${affected.has(selected)?'<p class="pending-note">相关文件有变化，以下解读待复核。</p>':''}
+    ${fieldView(selected)}
+    <p class="intro">${n.intro}</p>
+    <div id="tabs" role="group" aria-label="解读内容">${mapHTML(tabs,([key,text])=>
+       `<button data-tab="${key}" aria-controls="${key}" aria-pressed="${key==='how'}">${text}</button>`)}</div>
+    <section id="how" class="section">
+      <ol>${mapHTML(n.steps,t=>`<li>${t}</li>`)}</ol>
+      <h3>核心技术</h3>
+      <div class="badges">${mapHTML(n.methods,t=>
+       `<button data-term="${esc(t)}" aria-expanded="false" aria-controls="explain">${esc(t)}${icon('down',14)}</button>`)}</div>
+      <p id="explain" hidden></p>
+    </section>
+    <section id="io" class="section" hidden><dl><div><dt>输入</dt><dd>${n.inputs}<div class="neighbors">${links(true)}</div></dd></div>
+      <div><dt>输出</dt><dd>${n.outputs}<div class="neighbors">${links(false)}</div></dd></div>${params}</dl></section>
+    <section id="refs" class="section" hidden><ul>${refs}</ul></section>
+    ${more}`;
+  drawField($('detail'),selected);
+  $('detail').scrollTop=0;
+  $('walk').innerHTML=tour?`<button data-step="-1" ${index===0?'disabled':''}>${icon('left',15)}上一步</button>
+    <button class="primary" data-step="1">${index===view.order.length-1?'完成讲解':'下一步　'+nodes[view.order[index+1]].name}${icon('right',16)}</button>`:'';
+}
+$('detail').onclick=e=>{
+  if(e.target.closest('[data-enlarge]')) {
+    modal.className='map-view';
+    modal.innerHTML=`<div class="row"><h2>${nodes[selected].name}</h2><button data-dismiss aria-label="关闭">${icon('close')}</button></div>
+      ${fieldView(selected)}<p>地形来自 RMUC 2027 示例训练地图。路线与扫描仅供讲解，未接入车辆实测数据。</p>`;
+    modal.showModal();
+    drawField(modal,selected);
+    return;
+  }
+  const tab=e.target.closest('[data-tab]');
+  if(tab){
+    for(const button of document.querySelectorAll('[data-tab]')){
+      const active=button===tab;
+      button.setAttribute('aria-pressed',String(active));
+      $(button.dataset.tab).hidden=!active;
+    }
+    return;
+  }
+  const term=e.target.closest('[data-term]');
+  if(!term) return;
+  const opened=term.getAttribute('aria-expanded')==='true';
+  for(const el of document.querySelectorAll('[data-term]')) el.setAttribute('aria-expanded','false');
+  term.setAttribute('aria-expanded',String(!opened));
+  $('explain').textContent=data.glossary[term.dataset.term];
+  $('explain').hidden=opened;
+  if(!opened) $('explain').scrollIntoView({block:'nearest'});
+};
+modal.addEventListener('close',()=>{
+  if(!modal.open) {modal.className='';modal.replaceChildren();}
+});
+$('catalog').onclick=()=>{
+  modal.innerHTML=`<div class="row"><h2>选择流程图</h2><button class="icon" data-dismiss aria-label="关闭">${icon('close')}</button></div>
+    <div id="results">${mapHTML(entries(views),([key,v])=>
+      `<button data-page="${key}">${tile(v)}<span>${v.title}<small>${v.description}</small></span>${icon(key===page?'check':'right',17)}</button>`)}</div>`;
+  modal.showModal();
+};
+function legend() {
+  const parts=[['数据流',colors.normal,''],['当前关联',colors.highlight,'']];
+  if(view.links.some(l=>l.includes('~'))) parts.push(['反馈',colors.feedback,'5 3']);
+  if(view.links.some(l=>l.includes('?'))) parts.push(['条件分支',colors.branch,'5 3']);
+  $('legend').innerHTML=mapHTML(parts,([title,stroke,dash])=>
+    `<span><svg width="27" height="12" viewBox="0 0 27 12" aria-hidden="true"><path d="M0 6h22" stroke="${stroke}" stroke-width="1.7" stroke-dasharray="${dash}"/><path d="m20 2 7 4-7 4z" fill="${stroke}"/></svg>${title}</span>`);
+}
+function select(key,reveal=true) {
+  if (!view?.order.includes(key)) return;
+  selected=key;
+  if(reveal) body.classList.remove('focus');
+  if(reveal && mobile.matches) body.classList.add('reading');
+  history.replaceState(null,'',`#${page}/${selected}`);
+  showDetail();
+  draw();
+  if(zoom>1 && reveal) {
+    panX=(graphW/2-positions[key].x)*fit*zoom;
+    panY=(graphH/2-positions[key].y)*fit*zoom;
+    place();
+  }
+}
+function step(by) {
+  const target=view.order[view.order.indexOf(selected)+by];
+  if(target) select(target);
+  else if(by>0 && tour) toggleTour();
+}
+function toggleTour() {
+  tour=!tour;
+  if(tour) {
+    body.classList.remove('focus');
+    select(view.order[0]);
+  } else {
+    body.classList.remove('reading');
+    select(selected,false);
+  }
+}
+function targetPage(id) {
+  return Object.keys(views).find(key=>views[key].order.includes(id));
+}
+function renderOther() {
+  if(page==='stack') {
+    $('other').innerHTML=`<h1>技术栈</h1><p>选择一项技术，查看它在流程中的作用。</p>`+
+      mapHTML(entries(stack),([title,items])=>`<h2>${title}</h2><div class="grid">${mapHTML(items,([name,description,id])=>
+        `<button data-jump="${id}" class="info"><strong>${tile(nodes[id])}${name}</strong><p>${description}</p><small>${views[targetPage(id)].title} · ${nodes[id].name}${icon('arrow',16)}</small></button>`)}</div>`);
+  } else {
+    $('other').innerHTML=`<h1>版本记录</h1><p>当前图谱解读到 ${esc(changes[0][0])}。版本记录只描述代码变化，独立评测另行验收。</p>
+      ${pending.length || errors.length?`<h2>工作区待复核</h2><div class="revision"><p>配置值来自工作区，以下文件的变化尚未同步到离线图谱。</p>
+      <div class="review-links">${mapHTML([...affected],id=>`<button data-jump="${id}">${nodes[id].name}${icon('arrow',14)}</button>`)}</div>${mapHTML([...pending,...errors],v=>`<code>${esc(v)}</code><br>`)}</div>`:''}
+      <h2>冻结基线</h2><div class="revision"><strong>RMUC 2027　${esc(base.version)}</strong>
+        <p>标签 <code>${base.tag}</code><br>快照 <code>${base.commit}</code><br>算法提交 <code>${base.algorithm}</code></p>
+        <p>此快照保留在实验分支。当前交付采用 V313 的导航源码和单独的实车适配，未合入更新的实验策略。</p></div>
+      <h2>迭代解读</h2><div class="history">${mapHTML(changes,([version,title,summary,id])=>
+        `<div class="revision"><b>${esc(version)}</b><strong>${title}</strong><p>${summary}</p><button data-jump="${id}">查看${nodes[id].name}${icon('arrow',16)}</button></div>`)}</div>`;
+  }
+  $('other').scrollTop=0;
+}
+function navigate(key,id,record=true) {
+  if(!Object.hasOwn(views,key) && !Object.hasOwn(extra,key)) key='overview';
+  view=Object.hasOwn(views,key)?views[key]:null;
+  if(!view?.order.includes(id)) id=null;
+  if(record && location.hash!=='#'+key+(id?'/'+id:'')) history.pushState(null,'','#'+key+(id?'/'+id:''));
+  page=key; tour=false;
+  body.classList.remove('menu','reading','focus');
+  $('toggle').setAttribute('aria-expanded','false');
+  document.title=(view || extra[key]).title+' · RM27 导航算法图谱';
+  document.querySelectorAll('nav a').forEach(a=>{
+    const match=a.closest('#nav') && view ? a.dataset.page==='overview' : a.dataset.page===key;
+    a.classList.toggle('active',match);
+    if(match) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current');
+  });
+  $('workspace').hidden=!view;
+  $('other').hidden=!!view;
+  if (!view) { renderOther(); return; }
+  const currentTab=$('chapters').querySelector('.active');
+  $('chapters').scrollLeft=currentTab.offsetLeft-$('chapters').offsetLeft-6;
+  $('summary').textContent=view.description;
+  $('catalog').innerHTML=`${view.title}${icon('down',16)}`;
+  legend();
+  resetZoom();
+  selected=id||view.start;
+  if(id && mobile.matches) body.classList.add('reading');
+  showDetail();
+  draw();
+}
+function fromHash() {
+  const [key,id]=location.hash.slice(1).split('/');
+  navigate(key,id,false);
+}
+window.addEventListener('hashchange',fromHash);
+
+
+function search() {
+  modal.innerHTML=`<div class="row">${icon('search')}<input id="query" aria-label="搜索" placeholder="搜索模块、算法、话题或文件名" autocomplete="off"><button class="icon" data-dismiss aria-label="关闭">${icon('close')}</button></div><div id="results"></div>`;
+  const query=$('query');
+  function update() {
+    const q=query.value.trim().toLowerCase();
+    const hits=entries(nodes).map(([id,n])=>{
+      const tech=Object.values(stack).flat().filter(row=>row[2]===id);
+      const text=[n.name,n.sub,...n.methods,n.intro,n.inputs,n.outputs,...n.steps,...n.refs.flat(),...tech.flat(),...n.params,...n.methods.map(m=>data.glossary[m])].join(' ').toLowerCase();
+      return {id,n,score:text.indexOf(q)};
+    }).filter(hit=>hit.score>=0).sort((a,b)=>a.score-b.score);
+    $('results').innerHTML=mapHTML(hits,({id,n})=>
+      `<button data-jump="${id}">${tile(n)}<span>${n.name}<small>${views[targetPage(id)].title} · ${n.methods.join(' / ')}</small></span>${icon('right',16)}</button>`)
+      || '<p>没有匹配的模块。试试“过洞”“A*”或“IMU”。</p>';
+    $('results').scrollTop=0;
+  }
+  query.oninput=update;
+  query.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing) $('results').querySelector('button')?.click();};
+  update(); modal.showModal(); query.focus();
+}
+$('help').onclick=()=>{
+  modal.innerHTML=`<div class="row"><h2>阅读指南</h2><button class="icon" data-dismiss aria-label="关闭">${icon('close')}</button></div>
+   <div class="guide">
+   <p><b>从总览开始。</b> 点选模块查看通俗解释、核心技术和输入输出。想顺着读，可以选择“逐步讲解”，再用左右方向键切换。</p>
+   <p><b>沿着箭头读。</b> 实线表示主要数据或动作的去向，青绿色突出与所选模块直接相连的路径。虚线表示反馈或条件分支。讲解顺序方便阅读，不代表线程调度顺序。</p>
+   <p><b>按需深入。</b> 点开核心技术标签可以查看名词解释。拖动画布，使用底部工具缩放，按 / 搜索。「输入输出」里可以跟随数据跳到相邻模块。「源码位置」列出实现依据。</p>
+   <p><b>注意范围。</b> 前五张图讲仿真与训练，实车采用独立前端和控制。场地图为示意，页面不连接机器人。</p>
+   <p>${document.documentElement.dataset.revision?'当前预览本地工作区，源码变化会触发复核提示。':'当前是离线快照。运行 ./tools/nav architecture 可查看工作区变化。'}</p>
+   <button class="primary" data-dismiss>知道了</button></div>`;
+  modal.showModal();
+};
+$('find').onclick=search;
+modal.addEventListener('click',e=>{if(e.target===modal) {
+  const box=modal.getBoundingClientRect();
+  if(e.clientX<box.left || e.clientX>box.right || e.clientY<box.top || e.clientY>box.bottom) modal.close();
+}});
+document.addEventListener('click',e=>{
+  const el=e.target.closest('[data-page],[data-node],[data-step],[data-jump],[data-dismiss]');
+  if(!el || (el.tagName==='A' && (e.ctrlKey || e.metaKey))) return;
+  e.preventDefault();
+  const d=el.dataset;
+  if(modal.open) modal.close();
+  if(d.page) navigate(d.page);
+  if(d.node) {
+    const follow=el.closest('.neighbors');
+    select(d.node);
+    if(follow) $('detail').querySelector('[data-tab="io"]').click();
+  }
+  if(d.jump) navigate(targetPage(d.jump),d.jump);
+  if(d.step) {
+    step(Number(d.step));
+    if(tour) $('walk').querySelector('[data-step="1"]').focus({preventScroll:true});
+  }
+});
+function menu(open){
+  body.classList.toggle('menu',open);
+  $('toggle').setAttribute('aria-expanded',String(open));
+}
+$('toggle').onclick=()=>menu(!body.classList.contains('menu'));
+$('veil').onclick=()=>menu(false);
+$('shade').onclick=()=>body.classList.remove('reading');
+$('tour').onclick=toggleTour;
+$('prev').onclick=()=>step(-1);
+$('next').onclick=()=>step(1);
+$('closeRead').onclick=()=>body.classList.remove('reading');
+$('expand').onclick=()=>{body.classList.toggle('focus');resetZoom();};
+$('plus').onclick=()=>resizeZoom(.1);
+$('minus').onclick=()=>resizeZoom(-.1);
+$('fit').onclick=$('percent').onclick=resetZoom;
+document.addEventListener('keydown',e=>{
+  if(modal.open||e.ctrlKey||e.metaKey||e.altKey) return;
+  if(e.key==='/'){e.preventDefault();search();return;}
+  if(e.key==='Escape'){
+    if(tour) toggleTour();
+    menu(false);body.classList.remove('focus','reading');
+  }
+  if(!view || body.classList.contains('menu')) return;
+  if(e.key==='ArrowRight') step(1);
+  if(e.key==='ArrowLeft') step(-1);
+});
+const viewport=$('viewport');
+let drag;
+viewport.onpointerdown=e=>{
+  if(e.button!==0 || e.target.closest('button')) return;
+  drag=[e.clientX-panX,e.clientY-panY];
+  viewport.setPointerCapture(e.pointerId);
+  viewport.classList.add('dragging');
+};
+viewport.onpointermove=e=>{
+  if(!drag) return;
+  panX=e.clientX-drag[0]; panY=e.clientY-drag[1]; place();
+};
+viewport.onlostpointercapture=()=>{drag=null;viewport.classList.remove('dragging');};
+new ResizeObserver(draw).observe(viewport);
+fromHash();
+const revision=document.documentElement.dataset.revision;
+if(revision) setInterval(async()=>{
+  if(document.hidden) return;
+  try {
+    const r=await fetch('/revision',{cache:'no-store'});
+    if(r.ok && (await r.text())!==revision) location.reload();
+    else if(!r.ok) {
+      $('warning').hidden=false;
+      $('warning').textContent='工作区结构或参数已改变，当前解读待核对。';
+    }
+  } catch {
+    $('warning').hidden=false;
+    $('warning').textContent='本地预览已断开，当前保留最后一次读取的图谱。';
+  }
+},5000);
+</script>
+</body>
+</html>

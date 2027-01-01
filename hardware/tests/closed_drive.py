@@ -86,7 +86,7 @@ def run(site, case="clear"):
     ):
         raise RuntimeError("Use ./real test-sensors --loop")
     with synthetic_epoch(), tempfile.TemporaryFile() as log:
-        rig = Rig(Path(site), "nav", True)
+        rig = Rig(Path(site), "nav", True, raw=True)
         assert rig.guard.pub.topic_name.startswith("/ci/unused_")
         assert rig.ros.count_publishers("/cmd_vel") == 0
         body = Body(heading)

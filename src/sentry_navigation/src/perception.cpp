@@ -60,7 +60,23 @@ struct ForegroundGrid {
     // Only a previously established, nearby parked surface can justify
     // dense filtering. Do not thin first sightings or moving cars.
     std::vector<V2> parked;
+    std::vector<const Track*> frontal;
     for(const auto& o:tracks){
+      // A square-on view can contain thousands of returns across the
+      // front while hiding both sides. It cannot establish a box. Use
+      // the same 3D neighbourhood test only for extensions of that
+      // component, after several stopped exposures with no motion cue.
+      if(field && o.id>0 && o.parked() && !o.shapeKnown() && !o.departing &&
+         !o.unseen && o.split_axis<0 && o.hits>=9 && o.v.isZero() &&
+         o.brake_hint.isZero() && o.last_step.norm()<.035 &&
+         stamp-o.stamp>=.055 && stamp-o.stamp<=.15 &&
+         (o.moving_stamp<0. || o.stamp-o.moving_stamp>.75) &&
+         o.strip.observations>=600 && (o.p-ego).squaredNorm()<1.55*1.55){
+        const V2 span=o.strip.high-o.strip.low;
+        if(span.minCoeff()>.025 && span.minCoeff()<.165 &&
+           span.maxCoeff()>.47 && span.maxCoeff()<.80 &&
+           (o.p-.5*(o.strip.low+o.strip.high)).norm()<.36) frontal.push_back(&o);
+      }
       if(!o.shapeKnown() || stamp-o.stamp>o.lifetime()) continue;
       // Use distance to the observed face for an established, nearby
       // parked car. Its centre can be outside the dense-return region
@@ -95,8 +111,14 @@ struct ForegroundGrid {
       const auto& p=foreground[k];
       const int i=cell(p);
       const int points=size[labels.ptr<int>()[i]];
-      const bool dense=points>=360 && std::any_of(parked.begin(),parked.end(),
-          [&](const V2& center){return (center-p).squaredNorm()<.78*.78;});
+      const bool dense=(points>=360 && std::any_of(parked.begin(),parked.end(),
+          [&](const V2& center){return (center-p).squaredNorm()<.78*.78;})) ||
+          (points>=600 && std::any_of(frontal.begin(),frontal.end(),[&](const Track* o){
+            const auto& s=o->strip;
+            return (s.low-p).cwiseMax(p-s.high).maxCoeff()>.020 &&
+                   (o->p-p).squaredNorm()<.78*.78 &&
+                   component(.5*(s.low+s.high))==labels.ptr<int>()[i];
+          }));
       // A dense scan may contain more than 96 isolated echoes. Reserve
       // the remaining bounded work for sparse protrusions near a parked
       // contour. Saturating either budget still keeps the return.
@@ -671,6 +693,15 @@ void Perception::observe(const Cloud& raw,const Motion& motion){
       found.push_back({0,1,center,V2::Zero(),radius,stamp,stamp});
       found.back().split_axis=a.split_axis;
       if(field_returns_ && a.split_axis<0) found.back().strip={a.min,a.max,a.hits};
+      if(field_returns_ && a.parts==1 && a.split_axis<0 && a.hits>=240 &&
+         span.maxCoeff()<=.80 && (center-ego).squaredNorm()<1.75*1.75 &&
+         &a-groups.data()<count){
+        const int label=int(&a-groups.data());
+        std::vector<V2> points;
+        points.reserve(a.hits);
+        for(const auto& q:foreground) if(grid.component(q)==label) points.push_back(q);
+        found.back().profile=FaceProfile::measure(points,ego);
+      }
       // Opposing-face support must extend in both directions. Preserve
       // the unobserved side of a vehicle just as for the disk above.
       found.back().box={a.min,a.max,0};
@@ -1064,6 +1095,27 @@ void Track::observeBounds(const Bounds& view,const Bounds* returns) {
     // The near edge can advance before the centroid leaves the parking
     // filter's dead band. Require agreement with the actual centroid.
     p=last_measurement;v=motion;
+    // The parked estimate can use a surviving corner, whereas the
+    // first moving measurement uses the midpoint of both visible
+    // edges. Do not differentiate that change of origin on the next
+    // scan. Require the same dense outside edge, a previously anchored
+    // centre and a missing opposite end. Preserve the measured centre,
+    // the full disk, the braking hint and both longitudinal steps.
+    if(id>0 && hits>=12 && measured.observations>=6 && step_dt>=.055 && step_dt<=.15 &&
+       std::min(previous_strip.observations,strip.observations)>=200){
+      for(int k:{0,1}){
+        if(motion[k]!=0. || std::abs(last_step[k])<.055 ||
+           std::abs(p[k]-last_step[k]-anchor[k])>.045) continue;
+        const bool low=last_step[k]<0.;
+        const auto edge=[&](const Bounds& b){return low?-b.low[k]:b.high[k];};
+        const auto far=[&](const Bounds& b){return low?b.high[k]:-b.low[k];};
+        const double offset=edge(strip)-(low?-anchor[k]:anchor[k]);
+        const double step=edge(strip)-edge(previous_strip);
+        if(offset>=.21 && offset<=.39 && std::abs(edge(measured)-edge(strip))<=.035 &&
+           far(measured)-far(strip)>=.085 && std::abs(step)<=.012)
+          last_step[k]=low?-step:step;
+      }
+    }
     quiet=0;box={};measured={};face={};edges={};return;
   }
   if(departing){
@@ -1118,11 +1170,67 @@ static V2 movingStrip(const Track& car,const Track& d,double t,V2 center){
   const double dt=t-car.stamp;
   if(car.id<=0 || car.hits<8 || car.unseen || car.parked() || car.departing ||
      dt<.055 || dt>.15 || car.strip.observations<40 || d.strip.observations<40 ||
-     t-car.moving_stamp>.82 || car.v.norm()<.30 || car.v.norm()>1.55 ||
+     car.v.norm()<.24 || car.v.norm()>1.55 ||
      car.last_extent<.33 || d.radius<.33) return center;
   const V2 size=d.strip.high-d.strip.low,prior=car.strip.high-car.strip.low;
   if(size.maxCoeff()>.83 || prior.maxCoeff()>.83) return center;
   const int k=std::abs(car.v.x())>std::abs(car.v.y())?1:0;
+  // A departing vehicle may still have two long sides as the
+  // lateral silhouette starts to collapse. A centroid difference
+  // would turn a straight departure toward the withdrawing robot.
+  // Require both ends to advance along the motion axis, a previously
+  // broad view, and the same transverse edge in two dense exposures.
+  // Keep the longitudinal measurement, all returns and the full disk.
+  const int j=1-k;
+  // A sudden width change can invalidate the previous centroid
+  // interval. Continue from the edge only for two dense returns
+  // with a recent full step on the other axis. Do not reinstate
+  // step_dt or use a missing centroid interval to estimate speed.
+  const bool cropped=car.step_dt==0. && car.hits>=12 && prior[k]<.56 &&
+      std::abs(car.last_step[j])>.038 && std::abs(car.last_step[j])<.115 &&
+      std::min(car.strip.observations,d.strip.observations)>=350 &&
+      std::abs(car.p[k]-car.last_measurement[k])<.025;
+  // When the far side disappears altogether, the box midpoint
+  // no longer represents the centre. Retain the transverse centre
+  // from the surviving outside edge, only while both longitudinal
+  // ends continue advancing and the previous centre is still valid.
+  const bool edge=prior[k]>=.20 && prior[k]<.42 && size[k]>=.058 && car.hits>=12 &&
+      std::abs(car.last_measurement[k]-car.p[k])<.024 &&
+      car.strip.observations>=320 && d.strip.observations>=220;
+  // At the onset of motion the filtered speed can lag the last
+  // displacement. A narrow, dense strip still has two advancing
+  // longitudinal ends. Require both to corroborate that displacement
+  // before retaining the measured lateral offset from the near edge.
+  const bool starting=edge && car.step_dt>=.055 && car.step_dt<=.15 &&
+      std::abs(car.last_step[j])>=.038 && std::abs(car.last_step[k])<.012 &&
+      std::abs(car.v[k])<.060 && car.last_step[j]*car.v[j]>0. &&
+      std::abs(d.strip.low[j]-car.strip.low[j]-car.last_step[j])<.024 &&
+      std::abs(d.strip.high[j]-car.strip.high[j]-car.last_step[j])<.024;
+  if(size[j]>=.39 && prior[j]>=.39 && (edge || (size[k]>=.16 && prior[k]>=.42)) &&
+     prior[k]-size[k]>.095 && std::min(car.strip.observations,d.strip.observations)>=120 &&
+     (cropped || starting || (car.v.norm()>=.30 && car.step_dt>=.055 && car.step_dt<=.15)) &&
+     std::abs(car.v[k])<.15 &&
+     std::abs(car.last_step[k])<.033 && car.last_step[j]*car.v[j]>.010 &&
+     std::abs(car.last_measurement[k]-car.p[k])<.038){
+    const V2 low=d.strip.low-car.strip.low,high=d.strip.high-car.strip.high;
+    const double common=std::abs(low[k])<std::abs(high[k])?low[k]:high[k];
+    const double drift=center[k]-car.last_measurement[k];
+    const bool near_low=std::abs(low[k])<std::abs(high[k]);
+    const double side=near_low?car.strip.low[k]-car.last_measurement[k]:
+                               car.strip.high[k]-car.last_measurement[k];
+    const bool consistent=edge?
+        (std::abs(side)>.21 && std::abs(side)<.39 && drift*side>0. &&
+         std::abs(drift)<.22 && std::abs(common)<.020):
+        std::abs(drift-.5*(low[k]+high[k]))<.047;
+    if(consistent && std::abs(common)<.030 && std::abs(drift)>.035 &&
+       car.v[j]*low[j]>.005 && car.v[j]*high[j]>.005 &&
+       std::max(std::abs(low[j]),std::abs(high[j]))<.16 &&
+       std::abs(low[j]-high[j])<.046 && (center[j]-car.last_measurement[j])*car.v[j]>.005){
+      center[k]=car.last_measurement[k]+common;
+      return center;
+    }
+  }
+  if(t-car.moving_stamp>.82 || car.v.norm()<.30) return center;
   if(std::abs(car.v[k])>.21 || std::abs(car.inbound[k])>.24 ||
      size[1-k]<.38 || prior[1-k]<.38 || std::min(size[k],prior[k])>.40 ||
      std::abs(car.last_step[k])>.062 || std::abs(center[k]-car.last_measurement[k])<.030)
@@ -1191,6 +1299,153 @@ static V2 stripCentre(const Track& car,const Track& d,double t){
   return d.p;
 }
 
+namespace {
+// Near the centre of a crossing, looking squarely at the moving side
+// can hide its rear edge. A return in front of that side enlarges the
+// footprint but is not a normal velocity measurement. Only replace
+// that component if the same densely sampled plane survives, the
+// extra depth is sparse and the motion of both ends agrees.
+struct MovingSide {
+  int axis=-1;
+  double position=0.,speed=0.,step=0.;
+  void apply(Track& car) const {
+    if(axis<0 || car.parked()) return;
+    car.p[axis]=car.last_measurement[axis]=position;
+    car.last_step[axis]=step;
+    car.v[axis]=speed;
+    const V2 far=(car.strip.low-car.p).cwiseAbs().cwiseMax((car.strip.high-car.p).cwiseAbs());
+    car.radius=std::max(car.radius,far.norm()+.070);
+  }
+};
+MovingSide movingSide(const Track& o,const Track& d,double t){
+  const double dt=t-o.stamp;
+  const int k=o.profile.axis,sign=o.profile.sign;
+  if(k<0 || k>1 || (sign!=1 && sign!=-1) || k!=d.profile.axis || sign!=d.profile.sign ||
+     !std::isfinite(o.profile.plane) || !std::isfinite(d.profile.plane) ||
+     o.id<=0 || o.hits<9 || o.unseen || o.parked() || o.departing ||
+     !(dt>=.055 && dt<=.15) || std::min(o.strip.observations,d.strip.observations)<600 ||
+     !o.p.allFinite() || !o.v.allFinite()) return {};
+  const int j=1-k;
+  const double low=d.strip.low[j]-o.strip.low[j],high=d.strip.high[j]-o.strip.high[j];
+  const double far=sign>0?d.strip.high[k]:-d.strip.low[k];
+  const double step=sign*(d.profile.plane-o.profile.plane);
+  const double face=o.profile.plane-sign*o.p[k];
+  if(!(face>.14 && face<.34 && far-d.profile.plane>.095 && far-d.profile.plane<.34 &&
+       std::abs(step)<.012 && std::abs(o.v[k])<.14)) return {};
+  // A shuttle can come to rest with only the near face visible. One
+  // isolated extension then shifts the inferred centre twice and can
+  // restart the reversal timer on an axis perpendicular to the lane.
+  // Require agreement of the plane, the far edge and both ends during
+  // the short transition to rest. Keep the uncensored outline, brake
+  // hint and all normal criteria for a stationary track.
+  const double back=sign>0?d.strip.low[k]-o.strip.low[k]:d.strip.high[k]-o.strip.high[k];
+  const double prior=sign>0?o.strip.high[k]:-o.strip.low[k];
+  if(o.quiet>=2 && o.v.isZero() && o.brake_hint.isZero() &&
+     o.moving_stamp>=0. && t-o.moving_stamp>=.25 && t-o.moving_stamp<=1.35 &&
+     std::abs(o.inbound[k])<.14 && std::abs(o.inbound[j])>.35 &&
+     o.step_dt>=.055 && o.step_dt<=.15 && o.last_step.norm()<.025 &&
+     o.strip.high[k]-o.strip.low[k]<.16 && o.strip.high[j]-o.strip.low[j]>.46 &&
+     std::abs(prior-o.profile.plane)<.055 && std::abs(step)<.009 &&
+     std::max({std::abs(back),std::abs(low),std::abs(high)})<.018)
+    return {k,o.p[k]+step,.5*step/dt,step};
+  if(o.span_count<2 || t-o.span_stamp>.45 || o.observed_span.minCoeff()<.37 ||
+     !(std::abs(o.v[j])>.35 &&
+       std::abs(o.v[j])<1.30 && low*o.v[j]>.011 && high*o.v[j]>.011 &&
+       std::abs(low-high)<.032 && std::abs(.5*(low+high)-dt*o.v[j])<.055)) return {};
+  return {k,o.p[k]+step,.5*(o.v[k]+step/dt),step};
+}
+
+// A formerly parked car can start moving just as a scanner sweep
+// hides its far side. At the transition out of the parked filter the
+// midpoint jump would then look like a fast diagonal departure. The
+// same visible edge in two dense scans provides an independent lateral
+// speed, provided both longitudinal ends and the previous displacement
+// agree. Keep the full current footprint and the original brake hint.
+struct DepartureEdge {
+  int lateral=-1;
+  double velocity=0.,advance=0.,offset=0.;
+  bool correct(Track& car) const {
+    if(lateral<0 || car.parked() || !(car.v[lateral]*offset>0.) ||
+       !(std::abs(car.v[lateral])>std::abs(velocity)+.14) ||
+       !(car.v[1-lateral]*advance>.005)) return false;
+    car.v[lateral]=velocity;
+    return true;
+  }
+};
+DepartureEdge departingEdge(const Track& o,const Track& d,double t){
+  const double dt=t-o.stamp;
+  if(!o.parked() || o.unseen || o.hits<12 || o.id<=0 ||
+     !(dt>=.055 && dt<=.15 && o.step_dt>=.055 && o.step_dt<=.15) ||
+     !(o.anchor_radius>=.36 && o.anchor_radius<=.60) ||
+     std::min(o.strip.observations,d.strip.observations)<200 ||
+     !o.anchor.allFinite() || !o.last_step.allFinite() || !d.p.allFinite()) return {};
+  const V2 before=o.strip.high-o.strip.low,after=d.strip.high-d.strip.low;
+  const V2 low=d.strip.low-o.strip.low,high=d.strip.high-o.strip.high;
+  if(!before.allFinite() || !after.allFinite() || !low.allFinite() || !high.allFinite()) return {};
+  for(int k:{0,1}){
+    const int j=1-k;
+    if(before[j]<.39 || after[j]<.39 || std::max(before[j],after[j])>.74 ||
+       before[k]<.085 || before[k]>.55 || after[k]<.065 ||
+       std::abs(o.last_step[j])<.022 ||
+       std::max(std::abs(low[j]),std::abs(high[j]))>.115 ||
+       std::abs(low[j]-high[j])>.030 || low[j]*o.last_step[j]<=.0006 ||
+       high[j]*o.last_step[j]<=.0006) continue;
+    // A departing vehicle can lose its far corner just as an isolated
+    // return extends its near one. Require the same edge across three
+    // dense views and two complete advances along the other axis.
+    // Only the transverse speed can be corrected. The original centre,
+    // the braking hint and the radius covering every return remain.
+    const auto& prior=o.previous_strip;
+    if(d.profile.axis==j && o.departing &&
+       std::min({prior.observations,o.strip.observations,d.strip.observations})>=600){
+      const V2 u=o.strip.low-prior.low,v=o.strip.high-prior.high;
+      for(int i:{0,1}){
+        const double x=d.profile.inside[i];
+        if(!std::isfinite(x)) continue;
+        const double mid=i?o.strip.high[k]:o.strip.low[k];
+        const double first=i?prior.high[k]:prior.low[k];
+        const double edge=mid-o.anchor[k],shift=d.p[k]-o.anchor[k];
+        if((i?edge:-edge)<.21 || std::abs(edge)>.39 || shift*edge<=0. ||
+           std::abs(shift)<.085 || std::abs(shift)>.32 ||
+           std::abs(x-mid)>.010 || std::abs(mid-first)>.010 || std::abs(x-first)>.012 ||
+           (i?low[k]:-high[k])<.020 || (i?high[k]:-low[k])<.035 ||
+           std::abs(u[j]-v[j])>.03 || std::max(std::abs(u[j]),std::abs(v[j]))>.115 ||
+           u[j]*low[j]<.0006 || v[j]*high[j]<.0006) continue;
+        return DepartureEdge{k,(x-first)/(dt+o.step_dt),.5*(low[j]+high[j]),edge};
+      }
+    }
+    const bool left=std::abs(low[k])<std::abs(high[k]);
+    const double edge=(left?o.strip.low[k]:o.strip.high[k])-o.anchor[k];
+    const double move=left?low[k]:high[k],shift=d.p[k]-o.anchor[k];
+    if(std::abs(edge)<.21 || std::abs(edge)>.39 ||
+       (left?edge:-edge)>=0. || shift*edge<=0. ||
+       std::abs(shift)<.085 || std::abs(shift)>.32) continue;
+    if(std::abs(move)<=.012 && before[k]-after[k]>=.044)
+      return DepartureEdge{k,move/dt,.5*(low[j]+high[j]),edge};
+    // A small step of the surviving corner can coincide with two
+    // consecutive crops. In that case measure the edge over both
+    // intervals. Both ends must advance twice and the other corner
+    // must disappear progressively. Never average a genuine side step.
+    const auto& first=o.previous_strip;
+    if(!o.departing || std::min({first.observations,o.strip.observations,d.strip.observations})<350 ||
+       !first.low.allFinite() || !first.high.allFinite() ||
+       before[k]-after[k]<.025 || std::abs(move)>.020) continue;
+    const V2 old=first.high-first.low;
+    const V2 u=o.strip.low-first.low,v=o.strip.high-first.high;
+    const double earlier=left?u[k]:v[k];
+    if(old[k]-before[k]<.045 || old[k]-after[k]<.095 || old[k]>.76 ||
+       old[j]<.39 || old[j]>.74 || std::abs(earlier)>.015 ||
+       std::abs(move+earlier)>.017 || std::abs(u[j]-v[j])>.024 ||
+       std::max(std::abs(u[j]),std::abs(v[j]))>.10 ||
+       std::min(std::abs(low[j]),std::abs(high[j]))<.035 ||
+       std::min(std::abs(u[j]),std::abs(v[j]))<.012 ||
+       u[j]*low[j]<=0. || v[j]*high[j]<=0.) continue;
+    return DepartureEdge{k,(move+earlier)/(dt+o.step_dt),.5*(low[j]+high[j]),edge};
+  }
+  return {};
+}
+} // namespace
+
 // The first complete silhouettes after an occlusion can translate
 // together while the filtered speed is still catching up. Two advances
 // along the old lane, the second supported by both ends of a broad car,
@@ -1209,10 +1464,61 @@ static bool resumedLane(const Track& car,const Track& d,double t){
   const V2 step=car.last_step;
   if(step.dot(lane)<.024 || step.norm()>.18 || step.dot(lane)<.82*step.norm() ||
      (high-low).norm()>.042 || car.v.dot(lane)<.10) return false;
+  // Close to a turn the car slows while the scanner is revealing
+  // the far edge again. The two corner speeds can then straddle the
+  // movement threshold. On two dense, nearly congruent silhouettes
+  // use their mean, still requiring independent forward progress
+  // by both corners. This renews a veto, never a velocity estimate.
+  const bool dense=std::min(car.strip.observations,d.strip.observations)>=360 &&
+      (high-low).norm()<.025 && .5*(low+high).dot(lane)>.36*dt &&
+      step.dot(lane)>.038;
   for(const auto& move:{low,high})
-    if(move.dot(lane)<std::max(.027,.34*dt) || move.norm()>1.65*dt ||
+    if(move.dot(lane)<std::max(.027,(dense?.27:.34)*dt) || move.norm()>1.65*dt ||
        move.dot(lane)<.82*move.norm()) return false;
   return true;
+}
+
+// The edge of the low sector can cut one parked face into two small
+// patches. Only combine them after seeing the whole body, possibly
+// through one intervening full-width side. Both must still be covered
+// by its disk and lie on the same
+// previously measured side. Neither patch counts as a broad exposure.
+static bool sameParkedSide(const Track& o,const Track& a,const Track& b,double t){
+  if(!o.shapeKnown() || o.unseen || o.split_axis>=0 || o.measured.observations<5 ||
+     o.hits<10 || !o.brake_hint.isZero() || !(t-o.stamp>=.055 && t-o.stamp<=.145) ||
+     o.strip.observations<240 ||
+     !(o.radius>=.36 && o.radius<=.60)) return false;
+  const V2 span=o.strip.high-o.strip.low;
+  const bool whole=span.minCoeff()>=.37;
+  if(!whole && !(o.previous_strip.observations>=240 &&
+       (o.previous_strip.high-o.previous_strip.low).minCoeff()>=.37 &&
+       o.span_count>=2 && t-o.span_stamp>=.11 && t-o.span_stamp<=.25)) return false;
+  const auto small=[&](const Track& d){
+    if(d.split_axis>=0 || d.box.observations || d.strip.observations<15 ||
+       d.strip.observations>180 || d.radius>.27 ||
+       !d.box.low.allFinite() || !d.box.high.allFinite()) return false;
+    const V2 size=d.box.high-d.box.low;
+    const V2 far=(d.box.low-o.p).cwiseAbs().cwiseMax((d.box.high-o.p).cwiseAbs());
+    return size.minCoeff()>=0. && size.maxCoeff()<.23 && far.norm()<o.radius-.024 &&
+           (o.box.low-d.box.low).maxCoeff()<=.010 && (d.box.high-o.box.high).maxCoeff()<=.010;
+  };
+  if(!small(a) || !small(b)) return false;
+  const V2 low=a.box.low.cwiseMin(b.box.low),high=a.box.high.cwiseMax(b.box.high);
+  for(int k:{0,1}){
+    const int u=1-k;
+    const double gap=std::max(a.box.low[u]-b.box.high[u],b.box.low[u]-a.box.high[u]);
+    if(gap<.04 || gap>.34 || high[k]-low[k]>.105 || high[u]-low[u]<.32) continue;
+    if(!whole && !(span[u]>=.50 && span[k]<=.14 && low[u]>=o.strip.low[u]-.075 &&
+                   high[u]<=o.strip.high[u]+.075)) continue;
+    const auto onSide=[&](double x,double y,double edge){
+      return std::max(std::abs(x-edge),std::abs(y-edge))<.043;
+    };
+    if((onSide(a.box.low[k],b.box.low[k],o.measured.low[k]) &&
+        (whole || std::abs(o.strip.low[k]-o.measured.low[k])<.035)) ||
+       (onSide(a.box.high[k],b.box.high[k],o.measured.high[k]) &&
+        (whole || std::abs(o.strip.high[k]-o.measured.high[k])<.035))) return true;
+  }
+  return false;
 }
 
 void Tracker::match(std::vector<Track>& detections,double t,bool remember_motion) {
@@ -1309,7 +1615,21 @@ void Tracker::match(std::vector<Track>& detections,double t,bool remember_motion
   // A second patch strictly inside an already matched moving contour
   // is still covered by that track. Do not start a competing stationary
   // track from it. A second broad detection or an outside edge is kept.
-  std::vector<bool> contained(m+1);
+  std::vector<bool> contained(m+1),joined(remember_motion?m+1:0);
+  if(remember_motion && m>=2){
+    for(int j=1;j<=m;++j) if(owner[j]){
+      const auto& track=tracks_[owner[j]-1];
+      auto& d=detections[j-1];
+      for(int k=1;k<=m;++k) if(!owner[k] && !contained[k] &&
+          sameParkedSide(track,d,detections[k-1],t)){
+        const auto& patch=detections[k-1].box;
+        d.box.low=d.box.low.cwiseMin(patch.low);
+        d.box.high=d.box.high.cwiseMax(patch.high);
+        joined[j]=contained[k]=true;
+        break;
+      }
+    }
+  }
   for(int j=1;j<=m;++j) if(owner[j]){
     const auto& track=tracks_[owner[j]-1];
     const auto shift=fragmentOffset(track,detections[j-1].box,t);
@@ -1331,8 +1651,14 @@ void Tracker::match(std::vector<Track>& detections,double t,bool remember_motion
       const int split=d.split_axis>=0?d.split_axis:track.split_axis;
       track.split_axis=d.split_axis;
       const V2 center=remember_motion && split<0?movingStrip(track,d,t,stripCentre(track,d,t)):d.p;
+      const auto side=remember_motion && split<0?departingEdge(track,d,t):DepartureEdge{};
+      const auto plane=remember_motion && split<0?movingSide(track,d,t):MovingSide{};
       if(remember_motion && split<0 && resumedLane(track,d,t)) track.moving_stamp=t;
-      if(remember_motion) track.strip=split<0?d.strip:Track::Bounds{};
+      if(remember_motion){
+        track.previous_strip=split<0 && track.parked()?track.strip:Track::Bounds{};
+        track.strip=split<0?d.strip:Track::Bounds{};
+        track.profile=split<0?d.profile:FaceProfile{};
+      }
       const auto& face=d.box;
       const bool fragment=!face.observations && (face.high-face.low).squaredNorm()>1.e-7;
       const bool covered=fragment && track.shapeKnown() &&
@@ -1344,13 +1670,20 @@ void Tracker::match(std::vector<Track>& detections,double t,bool remember_motion
         // Do not let a succession of such fragments grow the box.
         track.edges={};
         track.correct(track.anchor,track.anchor_radius,t);
+        if(remember_motion && joined[j]){
+          track.box.low=track.box.low.cwiseMin(face.low);
+          track.box.high=track.box.high.cwiseMax(face.high);
+        }
         if(track.measured.observations){
           track.measured.low=track.measured.low.cwiseMin(face.low);
           track.measured.high=track.measured.high.cwiseMax(face.high);
         }
         continue;
       }
-      if(fragment && track.correctFragment(face,d.radius,t)) continue;
+      if(fragment && track.correctFragment(face,d.radius,t)){
+        plane.apply(track);
+        continue;
+      }
       // When a new face emerges from behind an edge, an apparently
       // moving midpoint can coexist with one stationary boundary. Dampen
       // only that velocity component in a young track. Never change the
@@ -1387,7 +1720,9 @@ void Tracker::match(std::vector<Track>& detections,double t,bool remember_motion
           (d.measured.high-d.measured.low).maxCoeff()<.82;
       const bool anchored=remember_motion && !track.parked() && !center.isApprox(d.p);
       track.correct(center,d.radius,t);
-      if(anchored){
+      plane.apply(track);
+      const bool cropped_start=side.correct(track);
+      if(anchored || cropped_start){
         const V2 corners=(d.strip.low-track.p).cwiseAbs().cwiseMax((d.strip.high-track.p).cwiseAbs());
         track.radius=std::max(track.radius,corners.norm()+.070);
       }
