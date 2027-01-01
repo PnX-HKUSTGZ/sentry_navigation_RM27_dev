@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "geometry": {
+    "imu_xyz": [
+      0.0,
+      -0.126,
+      0.092
+    ],
+    "calibration": {
+      "driver_mount": {
+        "roll": 0.0,
+        "pitch": 30.0,
+        "yaw": -90.0,
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "lidar_to_imu_T": [
+        -0.02329,
+        -0.01253,
+        0.04371
+      ],
+      "lidar_to_imu_R": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "time_offset": 0.0,
+      "acc_norm": 1.0
+    },
+    "base_height": 0.08,
+    "map_resolution": 0.05,
+    "required_headroom": 0.43,
+    "max_slope": 0.22,
+    "static_margin": 0.06
+  },
+  "points": 921499,
+  "frames": 1229,
+  "coverage": {
+    "floor_m2": 100.3,
+    "center_m2": 52.48,
+    "largest_m2": 42.13,
+    "checked_frames": 1229,
+    "track_clear_fraction": 0.767
+  },
+  "sha256": {
+    "map.pcd": "37d30a0791b28f1495450d9ad5fdb7d853ab5c6158771462b709eef433e35ff2",
+    "map.pgm": "74b7bf31563539b93869fa5e68b06e95c15ac082df360cee47429fd513151024",
+    "map.yaml": "d107285e6a01183a165293248dd8748a7a54d4f48b0118311727e3cdc5a6fd50",
+    "terrain.bin": "e93cb7390368d1a36cd95c968544d78a6f72971a4fbf6e2db50a9d0e39b2261d",
+    "terrain.json": "f6825dbe381860aeef25207d010fd045a91d54621b318f3f467923bf5b90fbfa",
+    "planes.bin": "cd6f2195b444272d6fb818058f5d0776f4157d573d3c1876b4e0eb41db057ebf",
+    "nearest.bin": "dd18d4028b9f79babaaae9c304c6eaf02dfe1bc8fd734241599ee31cdcb99997",
+    "scores.bin": "7a8fc5253d21daa1e83affa6bc09f2465e53dd2f46163b1bead127eee7fc1ce1",
+    "trajectory.csv": "144b3ef81efe9c33a020a4fa1ded8b2da4ba2d3cf5936bdfe6052bb4151d800a"
+  }
+}

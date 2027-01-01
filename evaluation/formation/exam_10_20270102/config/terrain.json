@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "mode": "real",
+  "frame": "map",
+  "width": 622,
+  "height": 924,
+  "resolution": 0.05,
+  "origin": [
+    -14.300000190734863,
+    -15.800000190734863
+  ],
+  "surfaces": {
+    "origin": [
+      -14.799999237060547,
+      -16.31999969482422,
+      -0.6399999856948853
+    ],
+    "size": [
+      401,
+      590,
+      70
+    ],
+    "resolution": 0.08,
+    "count": 182047,
+    "neighbors": 14,
+    "included": 921405,
+    "observed": 182047,
+    "interpolated": 0,
+    "span": 0,
+    "outside": 94
+  },
+  "gates": []
+}

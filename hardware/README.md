@@ -1,5 +1,7 @@
 # RM27 V313 实车导航与手控 SLAM
 
+**[exam_09、exam_10 与融合地图，四向实测数据及本地仿真说明](../evaluation/formation/exam_10_20270102/README.md)**
+
 **[自动制动标定与报告](docs/brake.md)** · RViz 选直线，Point-LIO 测停距，四向分组统计。
 
 **[完整形态测评专用安装与启动指南](docs/formation.md)**　包括配网、建图、六点预览、实车授权和现场排查。

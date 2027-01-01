@@ -1,0 +1,618 @@
+[
+  {
+    "run": "025320",
+    "file": "forward-20270102-025320-30010.sqlite",
+    "sha256": "aa3bd7d631cbca577b5428ad5362000c845111eb11b6aa4aaacae09a5a57d8d0",
+    "counts": {
+      "meta": 1,
+      "status": 214,
+      "imu": 3023,
+      "odom": 127
+    },
+    "meta": {
+      "map": "exam_10",
+      "vehicle": {
+        "imu_xyz": [
+          0.0,
+          -0.126,
+          0.092
+        ],
+        "yaw_mount": "locked",
+        "base_height": 0.08,
+        "required_headroom": 0.43,
+        "map_resolution": 0.05,
+        "static_margin": 0.06,
+        "max_slope": 0.22,
+        "max_speed": 0.25,
+        "acceleration": 0.32,
+        "braking": 0.4,
+        "goal_tolerance": 0.045,
+        "yaw_limit_deg": 2.0,
+        "frame_timeout": 0.24
+      },
+      "rc_offset_deg": 180,
+      "topics": {
+        "cmd": "/cmd_vel",
+        "imu": "/livox/imu",
+        "odom": "/aft_mapped_to_init",
+        "status": "/sentry_real/status",
+        "event": "/forward_step/event"
+      }
+    },
+    "role": "no_command"
+  },
+  {
+    "run": "025355",
+    "file": "forward-20270102-025355-30296.sqlite",
+    "sha256": "41035e1fc3a2341b7de04e94e0010c2c9ef9430f7c1e0b239fbbc67ae4a40b4f",
+    "counts": {
+      "meta": 1,
+      "status": 298,
+      "imu": 4417,
+      "odom": 194,
+      "cmd": 53,
+      "event": 1
+    },
+    "meta": {
+      "map": "exam_10",
+      "vehicle": {
+        "imu_xyz": [
+          0.0,
+          -0.126,
+          0.092
+        ],
+        "yaw_mount": "locked",
+        "base_height": 0.08,
+        "required_headroom": 0.43,
+        "map_resolution": 0.05,
+        "static_margin": 0.06,
+        "max_slope": 0.22,
+        "max_speed": 0.25,
+        "acceleration": 0.32,
+        "braking": 0.4,
+        "goal_tolerance": 0.045,
+        "yaw_limit_deg": 2.0,
+        "frame_timeout": 0.24
+      },
+      "rc_offset_deg": 180,
+      "topics": {
+        "cmd": "/cmd_vel",
+        "imu": "/livox/imu",
+        "odom": "/aft_mapped_to_init",
+        "status": "/sentry_real/status",
+        "event": "/forward_step/event"
+      }
+    },
+    "role": "step",
+    "event": {
+      "start_ns": 1798829649973246318,
+      "last_publish_ns": 1798829652145414697,
+      "interrupt": [
+        1798829652175534283,
+        2296148499056,
+        2
+      ],
+      "count": 55,
+      "speed_mps": 1.0,
+      "linear_y": -1.0
+    }
+  },
+  {
+    "run": "025455",
+    "file": "forward-20270102-025455-30744.sqlite",
+    "sha256": "2514d2e07a4d82669456268b41b6da794b3f3bdf17e0dbf0302e2591ed41857d",
+    "counts": {
+      "meta": 1,
+      "status": 775,
+      "imu": 12004,
+      "odom": 575,
+      "cmd": 132,
+      "event": 1
+    },
+    "meta": {
+      "map": "exam_10",
+      "vehicle": {
+        "imu_xyz": [
+          0.0,
+          -0.126,
+          0.092
+        ],
+        "yaw_mount": "locked",
+        "base_height": 0.08,
+        "required_headroom": 0.43,
+        "map_resolution": 0.05,
+        "static_margin": 0.06,
+        "max_slope": 0.22,
+        "max_speed": 0.25,
+        "acceleration": 0.32,
+        "braking": 0.4,
+        "goal_tolerance": 0.045,
+        "yaw_limit_deg": 2.0,
+        "frame_timeout": 0.24
+      },
+      "rc_offset_deg": 180,
+      "topics": {
+        "cmd": "/cmd_vel",
+        "imu": "/livox/imu",
+        "odom": "/aft_mapped_to_init",
+        "status": "/sentry_real/status",
+        "event": "/forward_step/event"
+      }
+    },
+    "role": "step",
+    "event": {
+      "start_ns": 1798829740910059593,
+      "last_publish_ns": 1798829746256406696,
+      "interrupt": [
+        1798829746265577076,
+        2390238543925,
+        2
+      ],
+      "count": 134,
+      "speed_mps": 1.0,
+      "linear_y": -1.0
+    }
+  },
+  {
+    "run": "030411",
+    "file": "forward-20270102-030411-33490.sqlite",
+    "sha256": "591516d17a52bc0ea9cd72673d21b094162fc10923e133d8ef466dbab5726e1d",
+    "counts": {
+      "meta": 1,
+      "status": 761,
+      "imu": 11776,
+      "odom": 564,
+      "cmd": 64,
+      "event": 1
+    },
+    "meta": {
+      "map": "exam_10",
+      "vehicle": {
+        "imu_xyz": [
+          0.0,
+          -0.126,
+          0.092
+        ],
+        "yaw_mount": "locked",
+        "base_height": 0.08,
+        "required_headroom": 0.43,
+        "map_resolution": 0.05,
+        "static_margin": 0.06,
+        "max_slope": 0.22,
+        "max_speed": 0.25,
+        "acceleration": 0.32,
+        "braking": 0.4,
+        "goal_tolerance": 0.045,
+        "yaw_limit_deg": 2.0,
+        "frame_timeout": 0.24
+      },
+      "rc_offset_deg": 180,
+      "topics": {
+        "cmd": "/cmd_vel",
+        "imu": "/livox/imu",
+        "odom": "/aft_mapped_to_init",
+        "status": "/sentry_real/status",
+        "event": "/forward_step/event"
+      }
+    },
+    "role": "step",
+    "event": {
+      "start_ns": 1798830302888367733,
+      "last_publish_ns": 1798830305503277706,
+      "interrupt": [
+        1798830305535488858,
+        2949508452912,
+        2
+      ],
+      "count": 66,
+      "speed_mps": 2.0,
+      "linear_y": -2.0,
+      "command_axis": "raw_y_negative"
+    }
+  },
+  {
+    "run": "030706",
+    "file": "forward-20270102-030706-34433.sqlite",
+    "sha256": "8c46d320c262fd494bc755c25349612d33f1076513061d8490e57864cc34e5df",
+    "counts": {
+      "meta": 1,
+      "status": 255,
+      "imu": 3680,
+      "odom": 159,
+      "cmd": 77,
+      "event": 1
+    },
+    "meta": {
+      "map": "exam_10",
+      "vehicle": {
+        "imu_xyz": [
+          0.0,
+          -0.126,
+          0.092
+        ],
+        "yaw_mount": "locked",
+        "base_height": 0.08,
+        "required_headroom": 0.43,
+        "map_resolution": 0.05,
+        "static_margin": 0.06,
+        "max_slope": 0.22,
+        "max_speed": 0.25,
+        "acceleration": 0.32,
+        "braking": 0.4,
+        "goal_tolerance": 0.045,
+        "yaw_limit_deg": 2.0,
+        "frame_timeout": 0.24
+      },
+      "rc_offset_deg": 180,
+      "topics": {
+        "cmd": "/cmd_vel",
+        "imu": "/livox/imu",
+        "odom": "/aft_mapped_to_init",
+        "status": "/sentry_real/status",
+        "event": "/forward_step/event"
+      }
+    },
+    "role": "step",
+    "event": {
+      "start_ns": 1798830436713557800,
+      "last_publish_ns": 1798830439851223358,
+      "interrupt": [
+        1798830439862752729,
+        3083835716213,
+        2
+      ],
+      "count": 79,
+      "speed_mps": 2.0,
+      "linear_y": -2.0,
+      "command_axis": "raw_y_negative"
+    }
+  },
+  {
+    "run": "031012",
+    "file": "forward-20270102-031012-35565.sqlite",
+    "sha256": "2ad27b25a440756ca4a5cddb5cf66de60e5cdf547b17291b2373d1aa7ddd8f67",
+    "counts": {
+      "meta": 1,
+      "status": 453,
+      "imu": 6847,
+      "odom": 318,
+      "cmd": 433,
+      "event": 1
+    },
+    "meta": {
+      "map": "exam_10",
+      "vehicle": {
+        "imu_xyz": [
+          0.0,
+          -0.126,
+          0.092
+        ],
+        "yaw_mount": "locked",
+        "base_height": 0.08,
+        "required_headroom": 0.43,
+        "map_resolution": 0.05,
+        "static_margin": 0.06,
+        "max_slope": 0.22,
+        "max_speed": 0.25,
+        "acceleration": 0.32,
+        "braking": 0.4,
+        "goal_tolerance": 0.045,
+        "yaw_limit_deg": 2.0,
+        "frame_timeout": 0.24
+      },
+      "rc_offset_deg": 180,
+      "topics": {
+        "cmd": "/cmd_vel",
+        "imu": "/livox/imu",
+        "odom": "/aft_mapped_to_init",
+        "status": "/sentry_real/status",
+        "event": "/forward_step/event"
+      }
+    },
+    "role": "step",
+    "event": {
+      "start_ns": 1798830627284125824,
+      "last_publish_ns": 1798830644742365042,
+      "interrupt": [
+        1798830644777785125,
+        3288750748878,
+        2
+      ],
+      "count": 435,
+      "speed_mps": 0.25,
+      "linear_x": 0.25,
+      "linear_y": 0.0,
+      "command_axis": "raw_x_positive"
+    }
+  },
+  {
+    "run": "031205",
+    "file": "forward-20270102-031205-36319.sqlite",
+    "sha256": "3b03aac3090daa978c2480445565c3d43af00859c1178f723bdf90695e0622ef",
+    "counts": {
+      "meta": 1,
+      "status": 348,
+      "imu": 5151,
+      "odom": 234,
+      "cmd": 156,
+      "event": 1
+    },
+    "meta": {
+      "map": "exam_10",
+      "vehicle": {
+        "imu_xyz": [
+          0.0,
+          -0.126,
+          0.092
+        ],
+        "yaw_mount": "locked",
+        "base_height": 0.08,
+        "required_headroom": 0.43,
+        "map_resolution": 0.05,
+        "static_margin": 0.06,
+        "max_slope": 0.22,
+        "max_speed": 0.25,
+        "acceleration": 0.32,
+        "braking": 0.4,
+        "goal_tolerance": 0.045,
+        "yaw_limit_deg": 2.0,
+        "frame_timeout": 0.24
+      },
+      "rc_offset_deg": 180,
+      "topics": {
+        "cmd": "/cmd_vel",
+        "imu": "/livox/imu",
+        "odom": "/aft_mapped_to_init",
+        "status": "/sentry_real/status",
+        "event": "/forward_step/event"
+      }
+    },
+    "role": "step",
+    "event": {
+      "start_ns": 1798830739966563564,
+      "last_publish_ns": 1798830746284722087,
+      "interrupt": [
+        1798830746305492690,
+        3390278457422,
+        2
+      ],
+      "count": 158,
+      "speed_mps": 1.0,
+      "linear_x": 1.0,
+      "linear_y": 0.0,
+      "command_axis": "raw_x_positive"
+    }
+  },
+  {
+    "run": "031345",
+    "file": "forward-20270102-031345-36967.sqlite",
+    "sha256": "e948c1064a6bc042f155398088f7545afd36df5e4c0eb7c24e5cef59fe71577e",
+    "counts": {
+      "meta": 1,
+      "status": 316,
+      "imu": 4646,
+      "odom": 208,
+      "cmd": 66,
+      "event": 1
+    },
+    "meta": {
+      "map": "exam_10",
+      "vehicle": {
+        "imu_xyz": [
+          0.0,
+          -0.126,
+          0.092
+        ],
+        "yaw_mount": "locked",
+        "base_height": 0.08,
+        "required_headroom": 0.43,
+        "map_resolution": 0.05,
+        "static_margin": 0.06,
+        "max_slope": 0.22,
+        "max_speed": 0.25,
+        "acceleration": 0.32,
+        "braking": 0.4,
+        "goal_tolerance": 0.045,
+        "yaw_limit_deg": 2.0,
+        "frame_timeout": 0.24
+      },
+      "rc_offset_deg": 180,
+      "topics": {
+        "cmd": "/cmd_vel",
+        "imu": "/livox/imu",
+        "odom": "/aft_mapped_to_init",
+        "status": "/sentry_real/status",
+        "event": "/forward_step/event"
+      }
+    },
+    "role": "step",
+    "event": {
+      "start_ns": 1798830839719325157,
+      "last_publish_ns": 1798830842414447071,
+      "interrupt": [
+        1798830842416660832,
+        3486389624342,
+        2
+      ],
+      "count": 68,
+      "speed_mps": 2.0,
+      "linear_x": 2.0,
+      "linear_y": 0.0,
+      "command_axis": "raw_x_positive"
+    }
+  },
+  {
+    "run": "031624",
+    "file": "forward-20270102-031624-37945.sqlite",
+    "sha256": "6187f13905330b84dafe411e9a38970da8da3f4cbf7a5b2f3175b82b09baa406",
+    "counts": {
+      "meta": 1,
+      "status": 323,
+      "imu": 4765,
+      "odom": 214,
+      "cmd": 165,
+      "event": 1
+    },
+    "meta": {
+      "map": "exam_10",
+      "vehicle": {
+        "imu_xyz": [
+          0.0,
+          -0.126,
+          0.092
+        ],
+        "yaw_mount": "locked",
+        "base_height": 0.08,
+        "required_headroom": 0.43,
+        "map_resolution": 0.05,
+        "static_margin": 0.06,
+        "max_slope": 0.22,
+        "max_speed": 0.25,
+        "acceleration": 0.32,
+        "braking": 0.4,
+        "goal_tolerance": 0.045,
+        "yaw_limit_deg": 2.0,
+        "frame_timeout": 0.24
+      },
+      "rc_offset_deg": 180,
+      "topics": {
+        "cmd": "/cmd_vel",
+        "imu": "/livox/imu",
+        "odom": "/aft_mapped_to_init",
+        "status": "/sentry_real/status",
+        "event": "/forward_step/event"
+      }
+    },
+    "role": "step",
+    "event": {
+      "start_ns": 1798830994097973717,
+      "last_publish_ns": 1798831000775587811,
+      "interrupt": [
+        1798831000813965209,
+        3644786929554,
+        2
+      ],
+      "count": 167,
+      "speed_mps": 1.0,
+      "linear_x": -1.0,
+      "linear_y": 0.0,
+      "command_axis": "raw_x_negative"
+    }
+  },
+  {
+    "run": "031835",
+    "file": "forward-20270102-031835-38792.sqlite",
+    "sha256": "b96af30f5560de00414838378aec39dc61e25822e427d437a4d89750944f5b9c",
+    "counts": {
+      "meta": 1,
+      "status": 239,
+      "imu": 3420,
+      "odom": 147,
+      "cmd": 81,
+      "event": 1
+    },
+    "meta": {
+      "map": "exam_10",
+      "vehicle": {
+        "imu_xyz": [
+          0.0,
+          -0.126,
+          0.092
+        ],
+        "yaw_mount": "locked",
+        "base_height": 0.08,
+        "required_headroom": 0.43,
+        "map_resolution": 0.05,
+        "static_margin": 0.06,
+        "max_slope": 0.22,
+        "max_speed": 0.25,
+        "acceleration": 0.32,
+        "braking": 0.4,
+        "goal_tolerance": 0.045,
+        "yaw_limit_deg": 2.0,
+        "frame_timeout": 0.24
+      },
+      "rc_offset_deg": 180,
+      "topics": {
+        "cmd": "/cmd_vel",
+        "imu": "/livox/imu",
+        "odom": "/aft_mapped_to_init",
+        "status": "/sentry_real/status",
+        "event": "/forward_step/event"
+      }
+    },
+    "role": "step",
+    "event": {
+      "start_ns": 1798831124599881143,
+      "last_publish_ns": 1798831127896274496,
+      "interrupt": [
+        1798831127917471268,
+        3771890437181,
+        2
+      ],
+      "count": 83,
+      "speed_mps": 1.0,
+      "linear_x": 0.0,
+      "linear_y": 1.0,
+      "command_axis": "raw_y_positive"
+    }
+  },
+  {
+    "run": "032015",
+    "file": "forward-20270102-032015-39384.sqlite",
+    "sha256": "908fa984ecaee35ecac74bbf890134157f3483c0e80d1e9f49eb56b9ada009af",
+    "counts": {
+      "meta": 1,
+      "status": 421,
+      "imu": 6340,
+      "odom": 293,
+      "cmd": 78,
+      "event": 1
+    },
+    "meta": {
+      "map": "exam_10",
+      "vehicle": {
+        "imu_xyz": [
+          0.0,
+          -0.126,
+          0.092
+        ],
+        "yaw_mount": "locked",
+        "base_height": 0.08,
+        "required_headroom": 0.43,
+        "map_resolution": 0.05,
+        "static_margin": 0.06,
+        "max_slope": 0.22,
+        "max_speed": 0.25,
+        "acceleration": 0.32,
+        "braking": 0.4,
+        "goal_tolerance": 0.045,
+        "yaw_limit_deg": 2.0,
+        "frame_timeout": 0.24
+      },
+      "rc_offset_deg": 180,
+      "topics": {
+        "cmd": "/cmd_vel",
+        "imu": "/livox/imu",
+        "odom": "/aft_mapped_to_init",
+        "status": "/sentry_real/status",
+        "event": "/forward_step/event"
+      }
+    },
+    "role": "step",
+    "event": {
+      "start_ns": 1798831239552640342,
+      "last_publish_ns": 1798831242729905106,
+      "interrupt": [
+        1798831242756424109,
+        3886729388562,
+        2
+      ],
+      "count": 80,
+      "speed_mps": 1.0,
+      "linear_x": 0.0,
+      "linear_y": 1.0,
+      "command_axis": "raw_y_positive"
+    }
+  }
+]

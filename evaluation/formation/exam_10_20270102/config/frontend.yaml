@@ -1,0 +1,161 @@
+# Actual parameters saved by navigation-st_jkzir, 2026-12-26. JSON path is resolved by launch.
+livox_ros_driver2:
+  ros__parameters:
+    cmdline_input_bd_code: livox0000000001
+    data_src: 0
+    frame_id: left_mid360
+    lvx_file_path: ''
+    multi_topic: 0
+    output_data_type: 0
+    publish_freq: 10.0
+    xfer_format: 4
+point_lio:
+  ros__parameters:
+    adaptive:
+      spatial:
+        degeneracy_eigen_ratio: 0.0001
+        enabled: true
+        max_curvature: 0.03
+        max_plane_residual: 0.1
+        max_query_ranges:
+        - 0.35
+        - 0.7
+        - 1.4
+        min_responsibility: 0.05
+        neighbors:
+        - 5
+        - 10
+        - 20
+        normalized_residual_gate: 3.0
+        outlier_probability: 0.05
+        student_t_dof: 5.0
+      temporal:
+        enabled: true
+        hysteresis_ratio: 0.15
+        information_ema_alpha: 0.1
+        initial_target_points: 32
+        latency_penalty: 0.02
+        max_duration_ms: 10.0
+        max_points: 128
+        max_pose_covariance_trace: 1.0
+        max_rotation_deg: 0.8
+        max_translation: 0.02
+        min_duration_ms: 1.0
+        min_points: 8
+    check_satu: true
+    common:
+      # The joint solve can block spin_once for >80 ms. Queue up to 400 ms at 200 Hz.
+      imu_receive_depth: 80
+      con_frame: false
+      con_frame_num: 1
+      cut_frame: false
+      cut_frame_time_interval: 0.05
+      imu_topic: livox/imu
+      lid_topic: livox/lidar
+      time_diff_lidar_to_imu: 0.0
+    estimator:
+      max_iterations: 1
+    filter_size_map: 0.2
+    filter_size_surf: 0.2
+    init_map_size: 10
+    initialization:
+      accel_bias:
+      - 0.0
+      - 0.0
+      - 0.0
+      accel_bias_std:
+      - 0.3
+      - 0.3
+      - 0.3
+      max_scan_points: 30000
+      maximum_refinements: 15
+      method: joint
+      minimum_directional_support: 15.0
+      minimum_planes: 10
+      num_threads: 2
+      sample_size: 0.1
+      seed_imu_samples: 51
+      window_frames: 20
+    input_guard:
+      max_imu_queue: 500
+      max_imu_time_gap: 0.03
+      max_lidar_queue: 5
+      max_scan_duration: 0.12
+      min_scan_points: 100
+    ivox_nearby_type: 18
+    map_quality:
+      impact_pause: 0.5
+      insertion_delay: 0.3
+      min_effective_points: 10
+    mapping:
+      acc_cov_input: 0.1
+      acc_cov_output: 500.0
+      acc_norm: 1.0
+      b_acc_cov: 0.0001
+      b_gyr_cov: 0.0001
+      extrinsic_R:
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      - 1.0
+      # minco_slalom_exam_params.yaml, IMU <- LiDAR, metres. Driver rotates both streams.
+      extrinsic_T:
+      - -0.02329
+      - -0.01253
+      - 0.04371
+      extrinsic_est_en: false
+      gravity:
+      - 0.0
+      - 0.0
+      - -9.81
+      gravity_init:
+      - 0.0
+      - 0.0
+      - -9.81
+      gyr_cov_input: 0.1
+      gyr_cov_output: 1000.0
+      imu_en: true
+      imu_meas_acc_cov: 0.1
+      imu_meas_omg_cov: 0.1
+      imu_time_inte: 0.005
+      ivox_grid_resolution: 0.5
+      lidar_meas_cov: 0.01
+      lidar_time_inte: 0.1
+      match_s: 81.0
+      max_neighbor_distance: 1.4
+      max_points_per_voxel: 64
+      plane_thr: 0.1
+      satu_acc: 4.0
+      satu_gyro: 35.0
+    odometry:
+      publish_odometry_without_downsample: false
+    pcd_save:
+      interval: -1
+      pcd_save_en: false
+    point_filter_num: 8
+    preprocess:
+      blind: 0.6
+      lidar_type: 1
+      scan_line: 4
+      timestamp_unit: 3
+    prior_pcd:
+      enable: false
+      init_pose:
+      - 0.0
+      - 0.0
+      - 0.0
+    prop_at_freq_of_imu: true
+    publish:
+      backend_frame: true
+      path_en: false
+      scan_bodyframe_pub_en: false
+      scan_publish_en: true
+      tf_send_en: false
+    runtime_pos_log_enable: false
+    space_down_sample: true
+    use_imu_as_input: false

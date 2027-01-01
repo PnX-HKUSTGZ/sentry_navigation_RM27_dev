@@ -1,0 +1,5 @@
+*.xz binary
+*.npz binary
+*.npy binary
+*.gz binary
+*.part* binary

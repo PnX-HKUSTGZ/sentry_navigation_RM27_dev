@@ -1,0 +1,86 @@
+{
+  "topic": "/point_lio/backend_frame",
+  "instance_id": "147124_1798824829375921422",
+  "epoch": 0,
+  "frame": "yaw_pivot",
+  "imu_xyz": [
+    0.0,
+    -0.126,
+    0.092
+  ],
+  "pivot_height": 0.08,
+  "origin": [
+    -0.0008147584237843798,
+    0.13195119222257293,
+    -0.09121220568849527
+  ],
+  "basis": [
+    [
+      0.9999999996925361,
+      2.4797740412531365e-05,
+      0.0
+    ],
+    [
+      -2.4797740412531365e-05,
+      0.9999999996925361,
+      -0.0
+    ],
+    [
+      -0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "vehicle_geometry": {
+    "imu_xyz": [
+      0.0,
+      -0.126,
+      0.092
+    ],
+    "calibration": {
+      "driver_mount": {
+        "roll": 0.0,
+        "pitch": 30.0,
+        "yaw": -90.0,
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "lidar_to_imu_T": [
+        -0.02329,
+        -0.01253,
+        0.04371
+      ],
+      "lidar_to_imu_R": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "time_offset": 0.0,
+      "acc_norm": 1.0
+    },
+    "base_height": 0.08,
+    "map_resolution": 0.05,
+    "required_headroom": 0.43,
+    "max_slope": 0.22,
+    "static_margin": 0.06
+  },
+  "yaw_mount": "locked",
+  "sampling": {
+    "distance_m": 0.14,
+    "angle_rad": 0.2,
+    "near_radius_m": 2.8,
+    "max_pending": 16
+  },
+  "keyframes": 1229,
+  "skipped": 16,
+  "failure": null,
+  "file": "frames.npz",
+  "frames_sha256": "f883d4ce011853b37ce82f067b69bbcfcc436d4f7bbecceb4b612b26011ff00c"
+}
